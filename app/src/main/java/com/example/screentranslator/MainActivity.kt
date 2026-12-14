@@ -153,6 +153,15 @@ class MainActivity : ComponentActivity() {
             text = "Open Accessibility settings"
             setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         })
+        col.addView(Switch(this).apply {
+            text = "Translation on"
+            textSize = 16f
+            setTextColor(Ui.fg(this@MainActivity))
+            isChecked = p.getBoolean(Prefs.ENABLED, true)
+            setPadding(0, dp(12), 0, dp(4))
+            setOnCheckedChangeListener { _, on -> p.edit().putBoolean(Prefs.ENABLED, on).apply() }
+        })
+        col.addView(body("Swiping the notification away turns this off. Switch it back on here.", 12f, true))
 
         // ---- 2 translate (language, live, packs)
         col.addView(heading("2 · TRANSLATE"))
@@ -191,7 +200,7 @@ class MainActivity : ComponentActivity() {
             text = "Language packs"
             setOnClickListener { startActivity(Intent(this@MainActivity, LanguagesActivity::class.java)) }
         })
-        col.addView(body("Text scripts and translation languages, about 30 MB each. After downloading, everything works offline.", 12f, true))
+        col.addView(body("Pick the languages to translate (about 30 MB each). Only text in an active pack is translated. After downloading, everything works offline.", 12f, true))
 
         // ---- 3 look
         col.addView(heading("3 · LOOK"))

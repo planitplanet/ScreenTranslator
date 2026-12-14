@@ -30,6 +30,15 @@ data class TBlock(val rect: Rect, val text: String, val bg: Int, val fg: Int)
 class ScriptPack(val id: String, val label: String, val create: () -> TextRecognizer)
 
 object Scripts {
+    /** Which OCR script reads a given source language. */
+    fun idFor(lang: String) = when (lang) {
+        "ja" -> "japanese"
+        "zh" -> "chinese"
+        "ko" -> "korean"
+        "hi", "mr", "ne" -> "devanagari"
+        else -> "latin"
+    }
+
     val ALL = listOf(
         ScriptPack("latin", "Latin (English, Spanish, French, German, …)") { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) },
         ScriptPack("chinese", "Chinese") { TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build()) },
@@ -47,6 +56,8 @@ class TranslationPipeline(
     @Volatile var target: String,
     private val onStatus: (String) -> Unit,
 ) {
+    /** Source languages to translate (the active packs). Text in any other language is left alone. */
+    @Volatile var active: Set<String> = emptySet()
     @Volatile private var recognizers: List<TextRecognizer> = emptyList()
     private var warnedNoScripts = false
     private val langId = LanguageIdentification.getClient(
@@ -59,7 +70,8 @@ class TranslationPipeline(
     suspend fun refreshScripts(ctx: Context): Int {
         val client = ModuleInstall.getClient(ctx)
         val ready = ArrayList<TextRecognizer>()
-        for (pack in Scripts.ALL) {
+        val needed = active.map { Scripts.idFor(it) }.toSet()
+        for (pack in Scripts.ALL.filter { it.id in needed }) { // only the scripts the active packs use
             val rec = pack.create()
             val ok = try {
                 client.areModulesAvailable(rec).await().areModulesAvailable()
@@ -79,6 +91,13 @@ class TranslationPipeline(
 
     suspend fun process(bmp: Bitmap, topInset: Int = 0, bottomInset: Int = 0, minWidth: Int = 0): List<TBlock> {
         val input = InputImage.fromBitmap(bmp, 0)
+        if (active.isEmpty()) {
+            if (!warnedNoScripts) {
+                warnedNoScripts = true
+                onStatus("No active language pack. Pick one in Language packs.")
+            }
+            return emptyList()
+        }
         if (recognizers.isEmpty()) {
             if (!warnedNoScripts) {
                 warnedNoScripts = true
@@ -108,7 +127,7 @@ class TranslationPipeline(
             val code = try { langId.identifyLanguage(s).await() } catch (e: Exception) { "und" }
             if (code == "und") continue
             val src = TranslateLanguage.fromLanguageTag(code) ?: continue
-            if (src == target) continue
+            if (src == target || src !in active) continue // only the active packs
             cands += Cand(r, s, src)
         }
 

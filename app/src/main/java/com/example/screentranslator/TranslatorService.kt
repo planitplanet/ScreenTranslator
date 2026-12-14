@@ -12,22 +12,17 @@ import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.graphics.Bitmap
-import android.graphics.Color
 import android.graphics.PixelFormat
-import android.graphics.drawable.GradientDrawable
 import android.hardware.display.DisplayManager
 import android.os.Handler
-import android.os.PowerManager
 import android.os.Looper
+import android.os.PowerManager
 import android.util.DisplayMetrics
 import android.view.Display
 import android.view.Gravity
-import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
-import android.widget.LinearLayout
-import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -41,27 +36,29 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.Locale
 import kotlin.coroutines.resume
 import kotlin.math.abs
 
 /**
  * Accessibility service that:
  *  1. takes a screenshot whenever the screen changes (AccessibilityService.takeScreenshot),
- *  2. finds and translates foreign text in it (on-device OCR + translation),
- *  3. paints the translation directly on top of the original text in an accessibility overlay window,
- *  4. shows a small draggable control bar.
+ *  2. finds text in the active language packs and translates it (on-device OCR + translation),
+ *  3. paints the translation on top of the original text in an accessibility overlay window.
  *
- * No screen-recording prompt and no "display over other apps" permission are needed.
+ * Controls are a notification: it is there while translation is active, its buttons cycle through
+ * look presets and pack presets, and swiping it away stops translation.
  */
 class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPreferenceChangeListener {
 
     companion object {
         private const val CHANGE_THRESHOLD = 3f
         private const val SETTLE_MS = 600L
-        private const val CHANNEL = "controls_min"
+        private const val CHANNEL = "controls_low"
         private const val A_TRANSLATE = "com.example.screentranslator.TRANSLATE"
-        private const val A_LIVE = "com.example.screentranslator.LIVE"
-        private const val A_CLEAR = "com.example.screentranslator.CLEAR"
+        private const val A_LOOK = "com.example.screentranslator.NEXT_LOOK"
+        private const val A_PACK = "com.example.screentranslator.NEXT_PACK"
+        private const val A_DISMISS = "com.example.screentranslator.DISMISSED"
         private const val UPDATE_EVERY_MS = 12L * 60 * 60 * 1000
     }
 
@@ -70,13 +67,13 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
     private lateinit var wm: WindowManager
     private lateinit var prefs: SharedPreferences
     private var pipeline: TranslationPipeline? = null
-
     private var overlay: OverlayView? = null
 
     private var screenW = 0
     private var screenH = 0
 
     private var live = true
+    private var enabled = true
     private var liveBusy = false
     private var dirty = false
     private var liveJob: Job? = null
@@ -90,12 +87,14 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
         prefs = Prefs.sp(this)
         pipeline = TranslationPipeline(prefs.getString(Prefs.TARGET, "en") ?: "en") { toast(it) }
         live = prefs.getBoolean(Prefs.LIVE, true)
-        reloadScripts()
+        enabled = prefs.getBoolean(Prefs.ENABLED, true)
         readScreenSize()
         addOverlay()
-        setupNotification()
+        registerReceivers()
+        reloadPacks()
         prefs.registerOnSharedPreferenceChangeListener(this)
-        if (live) onChange()
+        if (enabled) postNotification()
+        if (enabled && live) onChange()
         scope.launch { // periodic self-update check
             delay(30_000)
             while (true) {
@@ -108,8 +107,7 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Ignore changes caused by our own windows and settings screen.
-        if (event == null || event.packageName == packageName) return
+        if (!enabled || event == null || event.packageName == packageName) return
         if (!active()) return
         // The page changed under the old translations: drop them now instead of leaving them floating.
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
@@ -138,17 +136,32 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
         when (key) {
             Prefs.TARGET -> {
                 pipeline?.target = sp.getString(Prefs.TARGET, "en") ?: "en"
-                overlay?.clear()
-                lastSig = null
+                clearOverlay()
                 onChange()
+                postNotification()
             }
             Prefs.LIVE -> {
                 live = sp.getBoolean(Prefs.LIVE, true)
                 postNotification()
-                if (live) onChange()
+                if (live) onChange() else liveJob?.cancel()
             }
-            Prefs.SCRIPTS_REV -> reloadScripts()
-            else -> overlay?.setStyle(Prefs.style(this))
+            Prefs.ENABLED -> {
+                enabled = sp.getBoolean(Prefs.ENABLED, true)
+                if (enabled) {
+                    postNotification()
+                    onChange()
+                } else {
+                    stopTranslating()
+                }
+            }
+            Prefs.ACTIVE_PACKS, Prefs.SCRIPTS_REV -> {
+                clearOverlay()
+                reloadPacks()
+                postNotification()
+            }
+            Prefs.CUR_LOOK, Prefs.CUR_PACK -> postNotification()
+            Prefs.AUTO_UPDATE, Prefs.THEME, Prefs.FIRST_RUN_DONE, Prefs.PRESETS, Prefs.PACK_PRESETS -> {}
+            else -> overlay?.setStyle(Prefs.style(this)) // a look setting changed
         }
     }
 
@@ -163,15 +176,34 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
         super.onDestroy()
     }
 
-    private fun reloadScripts() {
+    // ---------------------------------------------------------------- state helpers
+
+    /** True only while translation is on, the screen is on and it's unlocked. */
+    private fun active(): Boolean =
+        enabled &&
+            getSystemService(PowerManager::class.java).isInteractive &&
+            !getSystemService(KeyguardManager::class.java).isKeyguardLocked
+
+    private fun clearOverlay() {
+        overlay?.clear()
+        lastSig = null
+    }
+
+    private fun stopTranslating() {
+        liveJob?.cancel()
+        dirty = false
+        clearOverlay()
+        runCatching { getSystemService(NotificationManager::class.java).cancel(1) }
+    }
+
+    private fun reloadPacks() {
+        pipeline?.active = Prefs.activePacks(this)
         scope.launch {
             pipeline?.refreshScripts(this@TranslatorService)
             lastSig = null
             onChange()
         }
     }
-
-    // ---------------------------------------------------------------- capture
 
     private fun readScreenSize() {
         val display = getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
@@ -180,6 +212,8 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
         screenW = m.widthPixels
         screenH = m.heightPixels
     }
+
+    // ---------------------------------------------------------------- capture
 
     private suspend fun screenshot(): Bitmap? {
         repeat(3) {
@@ -208,7 +242,7 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
 
     /** Live mode: run at most one pass at a time; if the screen kept changing, run once more. */
     private fun onChange() {
-        if (!live) return
+        if (!live || !enabled) return
         if (liveBusy) {
             dirty = true
             return
@@ -220,7 +254,7 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
                     dirty = false
                     delay(SETTLE_MS)
                     tick()
-                } while (dirty && live)
+                } while (dirty && live && enabled)
             } finally {
                 liveBusy = false
             }
@@ -242,10 +276,10 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
         val p = pipeline ?: return
         if (!active()) return
         try {
-            // Hide our own windows so OCR never reads translated text.
-            setUiVisible(false)
+            // Hide our overlay so OCR never reads translated text.
+            overlay?.visibility = View.INVISIBLE
             delay(150)
-            val clean = try { screenshot() } finally { setUiVisible(true) }
+            val clean = try { screenshot() } finally { overlay?.visibility = View.VISIBLE }
             if (clean == null) {
                 if (manual) toast("Couldn't capture the screen")
                 return
@@ -260,7 +294,7 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
             overlay?.setBlocks(
                 blocks, screenW.toFloat() / clean.width, screenH.toFloat() / clean.height, Prefs.style(this)
             )
-            if (manual && blocks.isEmpty()) toast("No text to translate found")
+            if (manual && blocks.isEmpty()) toast("Nothing in your active packs found")
             // Remember how the screen looks *with* the overlay, to detect later changes.
             delay(400)
             screenshot()?.let { lastSig = Sig.of(it) }
@@ -271,12 +305,7 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
         }
     }
 
-    private fun setUiVisible(v: Boolean) {
-        val vis = if (v) View.VISIBLE else View.INVISIBLE
-        overlay?.visibility = vis
-    }
-
-    // ---------------------------------------------------------------- windows
+    // ---------------------------------------------------------------- overlay window
 
     private fun overlayParams() = WindowManager.LayoutParams(
         screenW, screenH,
@@ -297,16 +326,18 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
         wm.addView(v, overlayParams())
     }
 
-    // ---------------------------------------------------------------- screen state
+    // ---------------------------------------------------------------- notification
 
-    /** True only while the screen is on and unlocked. Nothing runs, and nothing is drawn, otherwise. */
-    private fun active(): Boolean =
-        getSystemService(PowerManager::class.java).isInteractive &&
-            !getSystemService(KeyguardManager::class.java).isKeyguardLocked
-
-    private fun clearOverlay() {
-        overlay?.clear()
-        lastSig = null
+    private val receiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            when (i.action) {
+                A_TRANSLATE -> scope.launch { translateNow() }
+                A_LOOK -> nextLook()
+                A_PACK -> nextPack()
+                // Swiping the notification away switches translation off.
+                A_DISMISS -> if (prefs.getBoolean(Prefs.ENABLED, true)) prefs.edit().putBoolean(Prefs.ENABLED, false).apply()
+            }
+        }
     }
 
     private val screenReceiver = object : BroadcastReceiver() {
@@ -317,31 +348,15 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
                     dirty = false
                     clearOverlay()
                 }
-                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> if (live && active()) onChange()
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> if (active()) onChange()
             }
         }
     }
 
-    // ---------------------------------------------------------------- notification controls
-
-    private val receiver = object : BroadcastReceiver() {
-        override fun onReceive(c: Context, i: Intent) {
-            when (i.action) {
-                A_TRANSLATE -> scope.launch { translateNow() }
-                A_LIVE -> prefs.edit().putBoolean(Prefs.LIVE, !live).apply()
-                A_CLEAR -> { overlay?.clear(); lastSig = null }
-            }
-        }
-    }
-
-    private fun setupNotification() {
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.deleteNotificationChannel("controls") // old, louder channel
-        // Minimum importance: no status-bar icon, only visible when the shade is pulled down.
-        nm.createNotificationChannel(NotificationChannel(CHANNEL, "Translator controls", NotificationManager.IMPORTANCE_MIN))
+    private fun registerReceivers() {
         ContextCompat.registerReceiver(
             this, receiver,
-            IntentFilter().apply { addAction(A_TRANSLATE); addAction(A_LIVE); addAction(A_CLEAR) },
+            IntentFilter().apply { addAction(A_TRANSLATE); addAction(A_LOOK); addAction(A_PACK); addAction(A_DISMISS) },
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
         ContextCompat.registerReceiver(
@@ -351,31 +366,60 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
             },
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
-        postNotification()
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.deleteNotificationChannel("controls")      // older channels
+        nm.deleteNotificationChannel("controls_min")
+        nm.createNotificationChannel(NotificationChannel(CHANNEL, "Translator controls", NotificationManager.IMPORTANCE_LOW))
     }
 
-    private fun action(a: String, title: String) = NotificationCompat.Action.Builder(
-        0, title,
+    private fun broadcast(a: String) =
         PendingIntent.getBroadcast(this, a.hashCode(), Intent(a).setPackage(packageName), PendingIntent.FLAG_IMMUTABLE)
-    ).build()
+
+    private fun packNames(): String {
+        val langs = Prefs.activePacks(this).sorted()
+        if (langs.isEmpty()) return "no pack"
+        return langs.joinToString(" + ") { Locale.forLanguageTag(it).getDisplayName(Locale.ENGLISH) }
+    }
 
     private fun postNotification() {
-        val open = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
-        )
-        val n = NotificationCompat.Builder(this, CHANNEL)
+        if (!enabled) return
+        val lookName = (prefs.getString(Prefs.CUR_LOOK, "") ?: "").ifEmpty { "Default" }
+        val packName = (prefs.getString(Prefs.CUR_PACK, "") ?: "").ifEmpty { packNames() }
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val b = NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_view)
-            .setContentTitle("Screen Translator")
-            .setContentText(if (live) "Live: translating as you read" else "On demand: tap Translate")
-            .setOngoing(true)
-            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setContentTitle("Translating: ${packNames()}")
+            .setContentText((if (live) "Live" else "On demand") + " · swipe away to stop")
+            .setOngoing(false)               // swipe it away to stop translating
             .setOnlyAlertOnce(true)
             .setContentIntent(open)
-            .addAction(action(A_TRANSLATE, "Translate"))
-            .addAction(action(A_LIVE, if (live) "Live: on" else "Live: off"))
-            .addAction(action(A_CLEAR, "Clear"))
-            .build()
-        getSystemService(NotificationManager::class.java).notify(1, n)
+            .setDeleteIntent(broadcast(A_DISMISS))
+            .addAction(0, "Look: $lookName ▸", broadcast(A_LOOK))
+            .addAction(0, "Pack: $packName ▸", broadcast(A_PACK))
+        if (!live) b.addAction(0, "Translate", broadcast(A_TRANSLATE))
+        getSystemService(NotificationManager::class.java).notify(1, b.build())
+    }
+
+    private fun nextLook() {
+        val list = Prefs.presets(this)
+        if (list.isEmpty()) {
+            toast("No look presets yet. Save one in the app.")
+            return
+        }
+        val cur = prefs.getString(Prefs.CUR_LOOK, "") ?: ""
+        val i = list.indexOfFirst { it.getString("name") == cur }
+        Prefs.applyPreset(this, list[(i + 1) % list.size])
+    }
+
+    private fun nextPack() {
+        val list = Prefs.packPresets(this)
+        if (list.isEmpty()) {
+            toast("No pack presets yet. Save one in Language packs.")
+            return
+        }
+        val cur = prefs.getString(Prefs.CUR_PACK, "") ?: ""
+        val i = list.indexOfFirst { it.getString("name") == cur }
+        Prefs.applyPackPreset(this, list[(i + 1) % list.size])
     }
 
     private fun toast(msg: String) {

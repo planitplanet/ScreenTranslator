@@ -4,8 +4,14 @@ import android.app.AlertDialog
 import android.graphics.Typeface
 import android.os.Bundle
 import android.view.View
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -17,7 +23,10 @@ import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.TranslateRemoteModel
 import java.util.Locale
 
-/** Download / delete the OCR script packs and the translation languages. */
+/**
+ * Language packs. A pack is a source language: tick it Active and only text in that language
+ * gets translated. Any number can be active; saved sets of them are pack presets.
+ */
 class LanguagesActivity : ComponentActivity() {
 
     private val p by lazy { Prefs.sp(this) }
@@ -26,8 +35,11 @@ class LanguagesActivity : ComponentActivity() {
 
     private val scriptRows = ArrayList<Pair<ScriptPack, TextView>>()
     private val langRows = HashMap<String, TextView>()
+    private val langChecks = HashMap<String, CheckBox>()
     private var downloaded = emptySet<String>()
     private val busy = HashSet<String>()
+    private var updating = false
+    private lateinit var presetSpinner: Spinner
 
     private fun label(tag: String) =
         Locale.forLanguageTag(tag).getDisplayName(Locale.getDefault()).replaceFirstChar { it.uppercase() }
@@ -42,9 +54,14 @@ class LanguagesActivity : ComponentActivity() {
         setPadding(0, dp(24), 0, dp(6))
     }
 
-    private fun note(t: String) = TextView(this).apply { text = t; textSize = 12f; setTextColor(Ui.muted(this@LanguagesActivity)); setPadding(0, 0, 0, dp(6)) }
+    private fun note(t: String) = TextView(this).apply {
+        text = t
+        textSize = 12f
+        setTextColor(Ui.muted(this@LanguagesActivity))
+        setPadding(0, 0, 0, dp(6))
+    }
 
-    private fun row(onClick: () -> Unit) = TextView(this).apply {
+    private fun rowText(onClick: () -> Unit) = TextView(this).apply {
         textSize = 16f
         setTextColor(Ui.fg(this@LanguagesActivity))
         setPadding(dp(4), dp(12), dp(4), dp(12))
@@ -65,20 +82,43 @@ class LanguagesActivity : ComponentActivity() {
             setTypeface(typeface, Typeface.BOLD)
         })
 
+        // ---- text scripts
         col.addView(heading("TEXT SCRIPTS (READING THE SCREEN)"))
-        col.addView(note("Install the scripts used by the text you read. Needs Google Play services and internet once."))
+        col.addView(note("Install the scripts used by the languages you pick. Needs Google Play services and internet once."))
         for (pack in Scripts.ALL) {
-            val r = row { installScript(pack) }
+            val r = rowText { installScript(pack) }
             scriptRows += pack to r
             col.addView(r)
         }
 
-        col.addView(heading("TRANSLATION LANGUAGES"))
-        col.addView(note("Tap to download (about 30 MB) or delete. English is downloaded too, because most pairs go through it."))
+        // ---- pack presets
+        col.addView(heading("PACK PRESETS"))
+        col.addView(note("Save the languages you have ticked Active below as a preset. The notification cycles through them."))
+        presetSpinner = Spinner(this)
+        col.addView(presetSpinner)
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row.addView(Button(this).apply { text = "Save active as preset"; setOnClickListener { askPresetName() } })
+        row.addView(Button(this).apply { text = "Delete preset"; setOnClickListener { askDeletePreset() } })
+        col.addView(row)
+        setupPresetSpinner()
+
+        // ---- translation languages
+        col.addView(heading("LANGUAGES"))
+        col.addView(note(
+            "Tap a name to download (about 30 MB) or delete it. Tick Active to translate text in that language. " +
+                "English is downloaded too, because most pairs go through it."
+        ))
         for (tag in tags) {
-            val r = row { onLanguageTap(tag) }
+            val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL }
+            val cb = CheckBox(this).apply {
+                setOnCheckedChangeListener { _, on -> if (!updating) setActive(tag, on) }
+            }
+            langChecks[tag] = cb
+            val r = rowText { onLanguageTap(tag) }
             langRows[tag] = r
-            col.addView(r)
+            line.addView(cb)
+            line.addView(r, LinearLayout.LayoutParams(0, -2, 1f))
+            col.addView(line)
         }
 
         setContentView(ScrollView(this).apply { setBackgroundColor(Ui.bg(this@LanguagesActivity)); addView(col) })
@@ -120,6 +160,8 @@ class LanguagesActivity : ComponentActivity() {
     }
 
     private fun renderLanguages() {
+        val active = Prefs.activePacks(this)
+        updating = true
         for ((tag, v) in langRows) {
             val state = when {
                 tag in busy -> "  …downloading"
@@ -128,10 +170,75 @@ class LanguagesActivity : ComponentActivity() {
             }
             v.text = "${label(tag)}$state"
             v.setTextColor(if (tag in downloaded) Ui.ok(this) else Ui.fg(this))
+            langChecks[tag]?.apply {
+                isEnabled = tag in downloaded
+                isChecked = tag in active
+            }
+        }
+        updating = false
+    }
+
+    private fun setActive(tag: String, on: Boolean) {
+        val now = Prefs.activePacks(this).toMutableSet()
+        if (on) now += tag else now -= tag
+        Prefs.setActivePacks(this, now)
+        p.edit().putString(Prefs.CUR_PACK, "").apply() // no longer exactly a saved preset
+    }
+
+    // ---------------------------------------------------------------- presets
+
+    private fun setupPresetSpinner() {
+        val presets = Prefs.packPresets(this)
+        presetSpinner.onItemSelectedListener = null
+        presetSpinner.adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_dropdown_item,
+            listOf("Choose a pack preset…") + presets.map { it.getString("name") }
+        )
+        presetSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(a: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                if (pos == 0) return
+                Prefs.applyPackPreset(this@LanguagesActivity, presets[pos - 1])
+                renderLanguages()
+            }
+            override fun onNothingSelected(a: AdapterView<*>?) {}
         }
     }
 
-    // ---------------------------------------------------------------- actions
+    private fun askPresetName() {
+        if (Prefs.activePacks(this).isEmpty()) {
+            Toast.makeText(this, "Tick at least one language Active first.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val input = EditText(this).apply { hint = "Preset name" }
+        AlertDialog.Builder(this)
+            .setTitle("Save active packs")
+            .setView(input)
+            .setPositiveButton("Save") { _, _ ->
+                val name = input.text.toString().trim()
+                if (name.isNotEmpty()) {
+                    Prefs.savePackPreset(this, name)
+                    setupPresetSpinner()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun askDeletePreset() {
+        val presets = Prefs.packPresets(this)
+        if (presets.isEmpty()) {
+            Toast.makeText(this, "No pack presets saved yet.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val names = presets.map { it.getString("name") }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Delete which preset?")
+            .setItems(names) { _, i -> Prefs.deletePackPreset(this, names[i]); setupPresetSpinner() }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    // ---------------------------------------------------------------- downloads
 
     private fun installScript(pack: ScriptPack) {
         val rec = pack.create()
@@ -166,14 +273,9 @@ class LanguagesActivity : ComponentActivity() {
         val wanted = listOf(tag, TranslateLanguage.ENGLISH).distinct().filter { it !in downloaded }
         busy += wanted
         renderLanguages()
-        val tasks = wanted.map {
-            mgr.download(TranslateRemoteModel.Builder(it).build(), DownloadConditions.Builder().build())
-        }
-        com.google.android.gms.tasks.Tasks.whenAllComplete(tasks).addOnSuccessListener { done ->
+        Packs.downloadModels(wanted) { ok ->
             busy -= wanted.toSet()
-            if (done.any { !it.isSuccessful }) {
-                Toast.makeText(this, "Download failed. Check your connection.", Toast.LENGTH_LONG).show()
-            }
+            if (!ok) Toast.makeText(this, "Download failed. Check your connection.", Toast.LENGTH_LONG).show()
             refresh()
         }
     }

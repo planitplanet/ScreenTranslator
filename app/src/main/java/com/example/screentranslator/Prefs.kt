@@ -22,6 +22,11 @@ object Prefs {
     const val ITALIC = "italic"
     const val SIZE_PCT = "size_pct"
     const val PRESETS = "presets"
+    const val ENABLED = "enabled"              // master switch; swiping the notification away turns it off
+    const val ACTIVE_PACKS = "active_packs"    // comma-separated source languages, e.g. "ja,zh"
+    const val PACK_PRESETS = "pack_presets"
+    const val CUR_LOOK = "cur_look"            // name of the look preset last applied
+    const val CUR_PACK = "cur_pack"            // name of the pack preset last applied
     const val THEME = "theme"          // 0 system, 1 light, 2 dark
     const val FIRST_RUN_DONE = "first_run_done"
     const val AUTO_UPDATE = "auto_update"
@@ -87,6 +92,7 @@ object Prefs {
             .put("hlColor", p.getInt(HL_COLOR, DEFAULT_HL))
             .put("hlAlpha", p.getInt(HL_ALPHA, 230))
         writePresets(c, presets(c).filter { it.getString("name") != name } + o)
+        p.edit().putString(CUR_LOOK, name).apply()
     }
 
     fun applyPreset(c: Context, o: JSONObject) {
@@ -99,8 +105,45 @@ object Prefs {
             .putBoolean(HL_ON, o.optBoolean("hlOn", true))
             .putInt(HL_COLOR, o.optInt("hlColor", DEFAULT_HL))
             .putInt(HL_ALPHA, o.optInt("hlAlpha", 230))
+            .putString(CUR_LOOK, o.optString("name", ""))
             .apply()
     }
 
     fun deletePreset(c: Context, name: String) = writePresets(c, presets(c).filter { it.getString("name") != name })
+
+    // ---- language packs: which source languages are active
+
+    fun activePacks(c: Context): Set<String> =
+        (sp(c).getString(ACTIVE_PACKS, "ja,zh") ?: "").split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+
+    fun setActivePacks(c: Context, langs: Set<String>) {
+        sp(c).edit().putString(ACTIVE_PACKS, langs.sorted().joinToString(",")).apply()
+    }
+
+    fun packPresets(c: Context): List<JSONObject> {
+        val arr = runCatching { JSONArray(sp(c).getString(PACK_PRESETS, "[]")) }.getOrDefault(JSONArray())
+        return (0 until arr.length()).map { arr.getJSONObject(it) }
+    }
+
+    private fun writePackPresets(c: Context, list: List<JSONObject>) {
+        val arr = JSONArray()
+        list.forEach { arr.put(it) }
+        sp(c).edit().putString(PACK_PRESETS, arr.toString()).apply()
+    }
+
+    fun savePackPreset(c: Context, name: String) {
+        val o = JSONObject().put("name", name).put("langs", activePacks(c).sorted().joinToString(","))
+        writePackPresets(c, packPresets(c).filter { it.getString("name") != name } + o)
+        sp(c).edit().putString(CUR_PACK, name).apply()
+    }
+
+    fun applyPackPreset(c: Context, o: JSONObject) {
+        sp(c).edit()
+            .putString(ACTIVE_PACKS, o.optString("langs", ""))
+            .putString(CUR_PACK, o.optString("name", ""))
+            .apply()
+    }
+
+    fun deletePackPreset(c: Context, name: String) =
+        writePackPresets(c, packPresets(c).filter { it.getString("name") != name })
 }
