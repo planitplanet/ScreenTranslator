@@ -1,0 +1,353 @@
+package com.example.screentranslator
+
+import android.accessibilityservice.AccessibilityService
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.SharedPreferences
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
+import android.hardware.display.DisplayManager
+import android.os.Handler
+import android.os.Looper
+import android.util.DisplayMetrics
+import android.view.Display
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlin.coroutines.resume
+import kotlin.math.abs
+
+/**
+ * Accessibility service that:
+ *  1. takes a screenshot whenever the screen changes (AccessibilityService.takeScreenshot),
+ *  2. finds and translates foreign text in it (on-device OCR + translation),
+ *  3. paints the translation directly on top of the original text in an accessibility overlay window,
+ *  4. shows a small draggable control bar.
+ *
+ * No screen-recording prompt and no "display over other apps" permission are needed.
+ */
+class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPreferenceChangeListener {
+
+    companion object {
+        private const val CHANGE_THRESHOLD = 3f
+        private const val SETTLE_MS = 600L
+        private const val CHANNEL = "controls"
+        private const val A_TRANSLATE = "com.example.screentranslator.TRANSLATE"
+        private const val A_LIVE = "com.example.screentranslator.LIVE"
+        private const val A_CLEAR = "com.example.screentranslator.CLEAR"
+        private const val UPDATE_EVERY_MS = 12L * 60 * 60 * 1000
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val mutex = Mutex()
+    private lateinit var wm: WindowManager
+    private lateinit var prefs: SharedPreferences
+    private var pipeline: TranslationPipeline? = null
+
+    private var overlay: OverlayView? = null
+
+    private var screenW = 0
+    private var screenH = 0
+
+    private var live = true
+    private var liveBusy = false
+    private var dirty = false
+    private var liveJob: Job? = null
+    private var lastSig: ByteArray? = null
+
+    // ---------------------------------------------------------------- lifecycle
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        wm = getSystemService(WindowManager::class.java)
+        prefs = Prefs.sp(this)
+        pipeline = TranslationPipeline(prefs.getString(Prefs.TARGET, "en") ?: "en") { toast(it) }
+        live = prefs.getBoolean(Prefs.LIVE, true)
+        reloadScripts()
+        readScreenSize()
+        addOverlay()
+        setupNotification()
+        prefs.registerOnSharedPreferenceChangeListener(this)
+        if (live) onChange()
+        scope.launch { // periodic self-update check
+            delay(30_000)
+            while (true) {
+                if (Updater.enabled && prefs.getBoolean(Prefs.AUTO_UPDATE, true)) {
+                    runCatching { Updater.checkAndInstall(this@TranslatorService) }
+                }
+                delay(UPDATE_EVERY_MS)
+            }
+        }
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        // Ignore changes caused by our own windows and settings screen.
+        if (event == null || event.packageName == packageName) return
+        onChange()
+    }
+
+    override fun onInterrupt() {}
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (overlay == null) return
+        readScreenSize()
+        overlay?.let {
+            it.clear()
+            wm.updateViewLayout(it, overlayParams())
+        }
+        lastSig = null
+        onChange()
+    }
+
+    override fun onSharedPreferenceChanged(sp: SharedPreferences, key: String?) {
+        when (key) {
+            Prefs.TARGET -> {
+                pipeline?.target = sp.getString(Prefs.TARGET, "en") ?: "en"
+                overlay?.clear()
+                lastSig = null
+                onChange()
+            }
+            Prefs.LIVE -> {
+                live = sp.getBoolean(Prefs.LIVE, true)
+                postNotification()
+                if (live) onChange()
+            }
+            Prefs.SCRIPTS_REV -> reloadScripts()
+            else -> overlay?.setStyle(Prefs.style(this))
+        }
+    }
+
+    override fun onDestroy() {
+        if (::prefs.isInitialized) prefs.unregisterOnSharedPreferenceChangeListener(this)
+        scope.cancel()
+        runCatching { overlay?.let { wm.removeView(it) } }
+        runCatching { unregisterReceiver(receiver) }
+        runCatching { getSystemService(NotificationManager::class.java).cancel(1) }
+        pipeline?.close()
+        super.onDestroy()
+    }
+
+    private fun reloadScripts() {
+        scope.launch {
+            pipeline?.refreshScripts(this@TranslatorService)
+            lastSig = null
+            onChange()
+        }
+    }
+
+    // ---------------------------------------------------------------- capture
+
+    private fun readScreenSize() {
+        val display = getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
+        val m = DisplayMetrics()
+        @Suppress("DEPRECATION") display.getRealMetrics(m)
+        screenW = m.widthPixels
+        screenH = m.heightPixels
+    }
+
+    private suspend fun screenshot(): Bitmap? {
+        repeat(3) {
+            val bmp = suspendCancellableCoroutine<Bitmap?> { cont ->
+                takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
+                    override fun onSuccess(result: ScreenshotResult) {
+                        val hw = Bitmap.wrapHardwareBuffer(result.hardwareBuffer, result.colorSpace)
+                        val soft = hw?.copy(Bitmap.Config.ARGB_8888, false)
+                        hw?.recycle()
+                        result.hardwareBuffer.close()
+                        cont.resume(soft)
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        cont.resume(null)
+                    }
+                })
+            }
+            if (bmp != null) return bmp
+            delay(400) // screenshots are rate limited
+        }
+        return null
+    }
+
+    // ---------------------------------------------------------------- translate
+
+    /** Live mode: run at most one pass at a time; if the screen kept changing, run once more. */
+    private fun onChange() {
+        if (!live) return
+        if (liveBusy) {
+            dirty = true
+            return
+        }
+        liveBusy = true
+        liveJob = scope.launch {
+            try {
+                do {
+                    dirty = false
+                    delay(SETTLE_MS)
+                    tick()
+                } while (dirty && live)
+            } finally {
+                liveBusy = false
+            }
+        }
+    }
+
+    private suspend fun tick() = mutex.withLock {
+        val raw = screenshot() ?: return@withLock
+        val sig = Sig.of(raw)
+        val last = lastSig
+        if (last != null && Sig.diff(sig, last) < CHANGE_THRESHOLD) return@withLock
+        cycle(manual = false)
+    }
+
+    private suspend fun translateNow() = mutex.withLock { cycle(manual = true) }
+
+    private suspend fun cycle(manual: Boolean) {
+        val p = pipeline ?: return
+        try {
+            // Hide our own windows so OCR never reads translated text.
+            setUiVisible(false)
+            delay(150)
+            val clean = try { screenshot() } finally { setUiVisible(true) }
+            if (clean == null) {
+                if (manual) toast("Couldn't capture the screen")
+                return
+            }
+            val blocks = p.process(clean)
+            overlay?.setBlocks(
+                blocks, screenW.toFloat() / clean.width, screenH.toFloat() / clean.height, Prefs.style(this)
+            )
+            if (manual && blocks.isEmpty()) toast("No text to translate found")
+            // Remember how the screen looks *with* the overlay, to detect later changes.
+            delay(400)
+            screenshot()?.let { lastSig = Sig.of(it) }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            toast("Translation failed: ${e.message}")
+        }
+    }
+
+    private fun setUiVisible(v: Boolean) {
+        val vis = if (v) View.VISIBLE else View.INVISIBLE
+        overlay?.visibility = vis
+    }
+
+    // ---------------------------------------------------------------- windows
+
+    private fun overlayParams() = WindowManager.LayoutParams(
+        screenW, screenH,
+        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+        PixelFormat.TRANSLUCENT
+    ).apply {
+        gravity = Gravity.TOP or Gravity.START
+        layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+    }
+
+    private fun addOverlay() {
+        val v = OverlayView(this)
+        overlay = v
+        wm.addView(v, overlayParams())
+    }
+
+    // ---------------------------------------------------------------- notification controls
+
+    private val receiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            when (i.action) {
+                A_TRANSLATE -> scope.launch { translateNow() }
+                A_LIVE -> prefs.edit().putBoolean(Prefs.LIVE, !live).apply()
+                A_CLEAR -> { overlay?.clear(); lastSig = null }
+            }
+        }
+    }
+
+    private fun setupNotification() {
+        getSystemService(NotificationManager::class.java)
+            .createNotificationChannel(NotificationChannel(CHANNEL, "Translator controls", NotificationManager.IMPORTANCE_LOW))
+        ContextCompat.registerReceiver(
+            this, receiver,
+            IntentFilter().apply { addAction(A_TRANSLATE); addAction(A_LIVE); addAction(A_CLEAR) },
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        postNotification()
+    }
+
+    private fun action(a: String, title: String) = NotificationCompat.Action.Builder(
+        0, title,
+        PendingIntent.getBroadcast(this, a.hashCode(), Intent(a).setPackage(packageName), PendingIntent.FLAG_IMMUTABLE)
+    ).build()
+
+    private fun postNotification() {
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
+        )
+        val n = NotificationCompat.Builder(this, CHANNEL)
+            .setSmallIcon(android.R.drawable.ic_menu_view)
+            .setContentTitle("Screen Translator")
+            .setContentText(if (live) "Live: translating as you read" else "On demand: tap Translate")
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(open)
+            .addAction(action(A_TRANSLATE, "Translate"))
+            .addAction(action(A_LIVE, if (live) "Live: on" else "Live: off"))
+            .addAction(action(A_CLEAR, "Clear"))
+            .build()
+        getSystemService(NotificationManager::class.java).notify(1, n)
+    }
+
+    private fun toast(msg: String) {
+        Handler(Looper.getMainLooper()).post { Toast.makeText(applicationContext, msg, Toast.LENGTH_SHORT).show() }
+    }
+}
+
+/** Tiny grayscale thumbnail used to tell whether the screen changed. */
+private object Sig {
+    private const val W = 24
+    private const val H = 40
+
+    fun of(b: Bitmap): ByteArray {
+        val s = Bitmap.createScaledBitmap(b, W, H, true)
+        val px = IntArray(W * H)
+        s.getPixels(px, 0, W, 0, 0, W, H)
+        return ByteArray(W * H) { i ->
+            val c = px[i]
+            ((((c shr 16) and 255) * 3 + ((c shr 8) and 255) * 6 + (c and 255)) / 10).toByte()
+        }
+    }
+
+    fun diff(a: ByteArray, b: ByteArray): Float {
+        var sum = 0L
+        for (i in a.indices) sum += abs((a[i].toInt() and 255) - (b[i].toInt() and 255))
+        return sum.toFloat() / a.size
+    }
+}

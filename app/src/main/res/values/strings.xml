@@ -1,0 +1,3 @@
+<resources>
+    <string name="service_description">Reads the screen to find foreign-language text and shows its translation on top of it. Nothing leaves your phone.</string>
+</resources>
