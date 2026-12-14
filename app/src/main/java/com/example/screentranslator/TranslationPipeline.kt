@@ -77,7 +77,7 @@ class TranslationPipeline(
 
     private class Cand(val rect: Rect, val text: String, val src: String)
 
-    suspend fun process(bmp: Bitmap): List<TBlock> {
+    suspend fun process(bmp: Bitmap, topInset: Int = 0, bottomInset: Int = 0, minWidth: Int = 0): List<TBlock> {
         val input = InputImage.fromBitmap(bmp, 0)
         if (recognizers.isEmpty()) {
             if (!warnedNoScripts) {
@@ -95,6 +95,9 @@ class TranslationPipeline(
                 val r = b.boundingBox ?: continue
                 val s = b.text.replace('\n', ' ').trim()
                 if (s.length < 2 || r.height() < 10) continue
+                // System bars and tiny slivers at the edges aren't page content.
+                if (r.width() < minWidth) continue
+                if (r.centerY() < topInset || r.centerY() > bmp.height - bottomInset) continue
                 found += r to s
             }
         }

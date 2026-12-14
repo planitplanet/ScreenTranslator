@@ -3,65 +3,104 @@ package com.example.screentranslator
 import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Typeface
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 
-/** How translated text is drawn. A null colour means "automatic" (match the original). */
-data class Style(val textColor: Int?, val bgColor: Int?, val typeface: Typeface, val sizeScale: Float)
+/** How translated text is drawn. [highlight] is a colour block behind the text (null = off). */
+data class Style(val textColor: Int, val highlight: Int?, val typeface: Typeface, val sizeScale: Float)
 
 object Prefs {
     const val TARGET = "target"
     const val LIVE = "live"
-    const val TEXT_CUSTOM = "text_custom"
     const val TEXT_COLOR = "text_color"
-    const val BG_CUSTOM = "bg_custom"
-    const val BG_COLOR = "bg_color"
-    const val BG_ALPHA = "bg_alpha"
-    const val FONT = "font"
+    const val HL_ON = "hl_on"
+    const val HL_COLOR = "hl_color"
+    const val HL_ALPHA = "hl_alpha"
+    const val FONT = "font"            // file name in the fonts folder, "" = phone default
     const val BOLD = "bold"
     const val ITALIC = "italic"
     const val SIZE_PCT = "size_pct"
-    const val FONT_NAME = "font_name"
+    const val PRESETS = "presets"
     const val THEME = "theme"          // 0 system, 1 light, 2 dark
     const val FIRST_RUN_DONE = "first_run_done"
     const val AUTO_UPDATE = "auto_update"
     /** Bumped when a text-script pack is installed so the service reloads its recognisers. */
     const val SCRIPTS_REV = "scripts_rev"
 
-    /** Label to Typeface family name. "file" is a user-imported font. */
-    val FONTS = listOf(
-        "Sans" to "sans-serif",
-        "Sans light" to "sans-serif-light",
-        "Sans medium" to "sans-serif-medium",
-        "Condensed" to "sans-serif-condensed",
-        "Serif" to "serif",
-        "Monospace" to "monospace",
-        "Casual" to "casual",
-        "Cursive" to "cursive",
-    )
+    const val DEFAULT_TEXT = 0xFFFFFFFF.toInt()
+    const val DEFAULT_HL = 0xFF000000.toInt()
 
     fun sp(c: Context): SharedPreferences = c.getSharedPreferences("screen_translator", Context.MODE_PRIVATE)
 
-    fun fontFile(c: Context) = File(c.filesDir, "custom_font")
+    // ---- fonts (only ones the user imported)
 
-    fun style(c: Context): Style {
-        val p = sp(c)
-        val text = if (p.getBoolean(TEXT_CUSTOM, false)) p.getInt(TEXT_COLOR, 0xFFFFE066.toInt()) else null
-        val bg = if (p.getBoolean(BG_CUSTOM, false)) {
-            (p.getInt(BG_COLOR, 0xFF000000.toInt()) and 0xFFFFFF) or (p.getInt(BG_ALPHA, 230) shl 24)
-        } else null
-        return Style(text, bg, typeface(c), p.getInt(SIZE_PCT, 100) / 100f)
-    }
+    fun fontsDir(c: Context): File = File(c.filesDir, "fonts").also { it.mkdirs() }
+
+    fun fonts(c: Context): List<File> =
+        fontsDir(c).listFiles()?.filter { it.isFile }?.sortedBy { it.name.lowercase() } ?: emptyList()
 
     fun typeface(c: Context): Typeface {
         val p = sp(c)
-        val family = p.getString(FONT, "sans-serif") ?: "sans-serif"
-        val base = if (family == "file") {
-            fontFile(c).takeIf { it.exists() }
+        val name = p.getString(FONT, "") ?: ""
+        val base = if (name.isNotEmpty()) {
+            File(fontsDir(c), name).takeIf { it.exists() }
                 ?.let { runCatching { Typeface.createFromFile(it) }.getOrNull() }
                 ?: Typeface.DEFAULT
-        } else Typeface.create(family, Typeface.NORMAL)
+        } else Typeface.DEFAULT
         val flags = (if (p.getBoolean(BOLD, false)) Typeface.BOLD else 0) or
             (if (p.getBoolean(ITALIC, false)) Typeface.ITALIC else 0)
         return Typeface.create(base, flags)
     }
+
+    fun style(c: Context): Style {
+        val p = sp(c)
+        val hl = if (p.getBoolean(HL_ON, true)) {
+            (p.getInt(HL_COLOR, DEFAULT_HL) and 0xFFFFFF) or (p.getInt(HL_ALPHA, 230) shl 24)
+        } else null
+        return Style(p.getInt(TEXT_COLOR, DEFAULT_TEXT), hl, typeface(c), p.getInt(SIZE_PCT, 100) / 100f)
+    }
+
+    // ---- presets (text colour, size, font, bold/italic, highlight)
+
+    fun presets(c: Context): List<JSONObject> {
+        val arr = runCatching { JSONArray(sp(c).getString(PRESETS, "[]")) }.getOrDefault(JSONArray())
+        return (0 until arr.length()).map { arr.getJSONObject(it) }
+    }
+
+    private fun writePresets(c: Context, list: List<JSONObject>) {
+        val arr = JSONArray()
+        list.forEach { arr.put(it) }
+        sp(c).edit().putString(PRESETS, arr.toString()).apply()
+    }
+
+    fun savePreset(c: Context, name: String) {
+        val p = sp(c)
+        val o = JSONObject()
+            .put("name", name)
+            .put("text", p.getInt(TEXT_COLOR, DEFAULT_TEXT))
+            .put("size", p.getInt(SIZE_PCT, 100))
+            .put("font", p.getString(FONT, "") ?: "")
+            .put("bold", p.getBoolean(BOLD, false))
+            .put("italic", p.getBoolean(ITALIC, false))
+            .put("hlOn", p.getBoolean(HL_ON, true))
+            .put("hlColor", p.getInt(HL_COLOR, DEFAULT_HL))
+            .put("hlAlpha", p.getInt(HL_ALPHA, 230))
+        writePresets(c, presets(c).filter { it.getString("name") != name } + o)
+    }
+
+    fun applyPreset(c: Context, o: JSONObject) {
+        sp(c).edit()
+            .putInt(TEXT_COLOR, o.optInt("text", DEFAULT_TEXT))
+            .putInt(SIZE_PCT, o.optInt("size", 100))
+            .putString(FONT, o.optString("font", ""))
+            .putBoolean(BOLD, o.optBoolean("bold", false))
+            .putBoolean(ITALIC, o.optBoolean("italic", false))
+            .putBoolean(HL_ON, o.optBoolean("hlOn", true))
+            .putInt(HL_COLOR, o.optInt("hlColor", DEFAULT_HL))
+            .putInt(HL_ALPHA, o.optInt("hlAlpha", 230))
+            .apply()
+    }
+
+    fun deletePreset(c: Context, name: String) = writePresets(c, presets(c).filter { it.getString("name") != name })
 }

@@ -14,12 +14,12 @@ import kotlin.math.min
 /** Full-screen, touch-transparent view that paints translated text over the original text. */
 class OverlayView(ctx: Context) : View(ctx) {
 
-    private class Item(val rect: RectF, val layout: StaticLayout, val bg: Int)
+    private class Item(val rect: RectF, val layout: StaticLayout, val cover: Int, val highlight: Int?)
 
     private var blocks: List<TBlock> = emptyList()
     private var sx = 1f
     private var sy = 1f
-    private var style = Style(null, null, android.graphics.Typeface.DEFAULT, 1f)
+    private var style = Style(0xFFFFFFFF.toInt(), null, android.graphics.Typeface.DEFAULT, 1f)
     private var items: List<Item> = emptyList()
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val d = resources.displayMetrics.density
@@ -50,8 +50,8 @@ class OverlayView(ctx: Context) : View(ctx) {
         items = blocks.map { b ->
             val r = RectF(b.rect.left * sx, b.rect.top * sy, b.rect.right * sx, b.rect.bottom * sy)
             r.inset(-2f * d, -1f * d)
-            val (layout, rect) = place(b.text, r, style.textColor ?: b.fg)
-            Item(rect, layout, style.bgColor ?: b.bg)
+            val (layout, rect) = place(b.text, r, style.textColor)
+            Item(rect, layout, b.bg, style.highlight)
         }
         invalidate()
     }
@@ -96,8 +96,13 @@ class OverlayView(ctx: Context) : View(ctx) {
 
     override fun onDraw(canvas: Canvas) {
         for (item in items) {
-            bgPaint.color = item.bg
+            // Cover the original text with its own background, then lay the highlight on top.
+            bgPaint.color = item.cover
             canvas.drawRoundRect(item.rect, 4 * d, 4 * d, bgPaint)
+            item.highlight?.let {
+                bgPaint.color = it
+                canvas.drawRoundRect(item.rect, 4 * d, 4 * d, bgPaint)
+            }
             canvas.save()
             canvas.translate(
                 item.rect.left + 2 * d,

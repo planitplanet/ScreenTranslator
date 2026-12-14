@@ -1,6 +1,7 @@
 package com.example.screentranslator
 
 import android.accessibilityservice.AccessibilityService
+import android.app.KeyguardManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -16,6 +17,7 @@ import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.hardware.display.DisplayManager
 import android.os.Handler
+import android.os.PowerManager
 import android.os.Looper
 import android.util.DisplayMetrics
 import android.view.Display
@@ -56,7 +58,7 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
     companion object {
         private const val CHANGE_THRESHOLD = 3f
         private const val SETTLE_MS = 600L
-        private const val CHANNEL = "controls"
+        private const val CHANNEL = "controls_min"
         private const val A_TRANSLATE = "com.example.screentranslator.TRANSLATE"
         private const val A_LIVE = "com.example.screentranslator.LIVE"
         private const val A_CLEAR = "com.example.screentranslator.CLEAR"
@@ -108,6 +110,13 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         // Ignore changes caused by our own windows and settings screen.
         if (event == null || event.packageName == packageName) return
+        if (!active()) return
+        // The page changed under the old translations: drop them now instead of leaving them floating.
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED
+        ) {
+            if (overlay?.hasContent == true) clearOverlay()
+        }
         onChange()
     }
 
@@ -148,6 +157,7 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
         scope.cancel()
         runCatching { overlay?.let { wm.removeView(it) } }
         runCatching { unregisterReceiver(receiver) }
+        runCatching { unregisterReceiver(screenReceiver) }
         runCatching { getSystemService(NotificationManager::class.java).cancel(1) }
         pipeline?.close()
         super.onDestroy()
@@ -218,6 +228,7 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
     }
 
     private suspend fun tick() = mutex.withLock {
+        if (!active()) return@withLock
         val raw = screenshot() ?: return@withLock
         val sig = Sig.of(raw)
         val last = lastSig
@@ -229,6 +240,7 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
 
     private suspend fun cycle(manual: Boolean) {
         val p = pipeline ?: return
+        if (!active()) return
         try {
             // Hide our own windows so OCR never reads translated text.
             setUiVisible(false)
@@ -238,7 +250,13 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
                 if (manual) toast("Couldn't capture the screen")
                 return
             }
-            val blocks = p.process(clean)
+            val d = resources.displayMetrics.density
+            val top = resources.getIdentifier("status_bar_height", "dimen", "android")
+                .let { if (it > 0) resources.getDimensionPixelSize(it) else 0 }
+            val bottom = resources.getIdentifier("navigation_bar_height", "dimen", "android")
+                .let { if (it > 0) resources.getDimensionPixelSize(it) else 0 }
+            val blocks = p.process(clean, top, bottom, (20 * d).toInt())
+            if (!active()) return // screen went off while we were working: draw nothing
             overlay?.setBlocks(
                 blocks, screenW.toFloat() / clean.width, screenH.toFloat() / clean.height, Prefs.style(this)
             )
@@ -279,6 +297,31 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
         wm.addView(v, overlayParams())
     }
 
+    // ---------------------------------------------------------------- screen state
+
+    /** True only while the screen is on and unlocked. Nothing runs, and nothing is drawn, otherwise. */
+    private fun active(): Boolean =
+        getSystemService(PowerManager::class.java).isInteractive &&
+            !getSystemService(KeyguardManager::class.java).isKeyguardLocked
+
+    private fun clearOverlay() {
+        overlay?.clear()
+        lastSig = null
+    }
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            when (i.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    liveJob?.cancel()
+                    dirty = false
+                    clearOverlay()
+                }
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> if (live && active()) onChange()
+            }
+        }
+    }
+
     // ---------------------------------------------------------------- notification controls
 
     private val receiver = object : BroadcastReceiver() {
@@ -292,11 +335,20 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
     }
 
     private fun setupNotification() {
-        getSystemService(NotificationManager::class.java)
-            .createNotificationChannel(NotificationChannel(CHANNEL, "Translator controls", NotificationManager.IMPORTANCE_LOW))
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.deleteNotificationChannel("controls") // old, louder channel
+        // Minimum importance: no status-bar icon, only visible when the shade is pulled down.
+        nm.createNotificationChannel(NotificationChannel(CHANNEL, "Translator controls", NotificationManager.IMPORTANCE_MIN))
         ContextCompat.registerReceiver(
             this, receiver,
             IntentFilter().apply { addAction(A_TRANSLATE); addAction(A_LIVE); addAction(A_CLEAR) },
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        ContextCompat.registerReceiver(
+            this, screenReceiver,
+            IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_USER_PRESENT)
+            },
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
         postNotification()
@@ -316,6 +368,7 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
             .setContentTitle("Screen Translator")
             .setContentText(if (live) "Live: translating as you read" else "On demand: tap Translate")
             .setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
             .setOnlyAlertOnce(true)
             .setContentIntent(open)
             .addAction(action(A_TRANSLATE, "Translate"))

@@ -1,10 +1,10 @@
 package com.example.screentranslator
 
 import android.Manifest
+import android.app.AlertDialog
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
@@ -16,6 +16,7 @@ import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
@@ -26,22 +27,36 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.lifecycleScope
+import com.google.mlkit.common.model.DownloadConditions
 import com.google.mlkit.nl.translate.TranslateLanguage
+import com.google.mlkit.nl.translate.Translation
+import com.google.mlkit.nl.translate.TranslatorOptions
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
+import java.io.File
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
+
+    private companion object {
+        const val SAMPLE_JA = "今日はとても良い天気ですね。散歩に行きませんか。"
+        const val SAMPLE_ZH = "今天天气很好，我们一起去散步吧。"
+    }
 
     private val p by lazy { Prefs.sp(this) }
     private val tags: List<String> = TranslateLanguage.getAllLanguages().sortedBy { label(it) }
 
     private lateinit var serviceStatus: TextView
-    private lateinit var preview: TextView
     private lateinit var demoStatus: TextView
     private lateinit var updateStatus: TextView
-    private lateinit var fontSpinner: Spinner
+    private lateinit var previewOriginal: TextView
+    private lateinit var previewTranslated: TextView
     private lateinit var textColorBtn: Button
-    private lateinit var bgColorBtn: Button
+    private lateinit var hlColorBtn: Button
+    private lateinit var fontSpinner: Spinner
+    private lateinit var deleteFontBtn: Button
+    private var previewJob: Job? = null
 
     private val notifPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -49,25 +64,24 @@ class MainActivity : ComponentActivity() {
     private val fontPicker =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri == null) return@registerForActivityResult
+            val name = contentResolver.query(uri, null, null, null, null)?.use { c ->
+                val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (c.moveToFirst() && i >= 0) c.getString(i) else null
+            }?.replace(Regex("[^A-Za-z0-9._ -]"), "_") ?: "font-${System.currentTimeMillis()}.ttf"
+            val out = File(Prefs.fontsDir(this), name)
             val ok = runCatching {
-                contentResolver.openInputStream(uri)!!.use { i ->
-                    Prefs.fontFile(this).outputStream().use { o -> i.copyTo(o) }
-                }
-                Typeface.createFromFile(Prefs.fontFile(this)) // throws if it isn't a font
+                contentResolver.openInputStream(uri)!!.use { i -> out.outputStream().use { o -> i.copyTo(o) } }
+                Typeface.createFromFile(out) // throws if it isn't a font
                 true
             }.getOrDefault(false)
             if (ok) {
-                val name = contentResolver.query(uri, null, null, null, null)?.use { c ->
-                    val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (c.moveToFirst() && i >= 0) c.getString(i) else null
-                } ?: "custom font"
-                p.edit().putString(Prefs.FONT, "file").putString(Prefs.FONT_NAME, name).apply()
+                p.edit().putString(Prefs.FONT, name).apply()
                 setupFontSpinner()
+                updatePreview()
             } else {
-                Prefs.fontFile(this).delete()
+                out.delete()
                 Toast.makeText(this, "That file isn't a usable font (use .ttf or .otf).", Toast.LENGTH_LONG).show()
             }
-            updatePreview()
         }
 
     private fun label(tag: String): String =
@@ -91,6 +105,34 @@ class MainActivity : ComponentActivity() {
         setPadding(0, dp(2), 0, dp(2))
     }
 
+    private fun check(t: String, key: String, def: Boolean, after: (Boolean) -> Unit = {}) = CheckBox(this).apply {
+        text = t
+        setTextColor(Ui.fg(this@MainActivity))
+        isChecked = p.getBoolean(key, def)
+        setOnCheckedChangeListener { _, c -> p.edit().putBoolean(key, c).apply(); after(c) }
+    }
+
+    private fun slider(label: String, key: String, min: Int, max: Int, def: Int, fmt: (Int) -> String): LinearLayout {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val text = body("", 12f, true)
+        fun show(v: Int) { text.text = "$label: ${fmt(v)}" }
+        show(p.getInt(key, def))
+        box.addView(text)
+        box.addView(SeekBar(this).apply {
+            this.max = max - min
+            progress = p.getInt(key, def) - min
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, v: Int, user: Boolean) {
+                    show(v + min)
+                    if (user) { p.edit().putInt(key, v + min).apply(); updatePreview() }
+                }
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) {}
+            })
+        })
+        return box
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         Ui.apply(this)
         super.onCreate(savedInstanceState)
@@ -111,18 +153,8 @@ class MainActivity : ComponentActivity() {
             text = "Open Accessibility settings"
             setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         })
-        col.addView(body(
-            "Find Screen Translator and switch it on. The controls (Translate, Live, Clear) then appear in your " +
-                "notifications. If the switch is greyed out (Android 13+): App info → ⋮ → Allow restricted settings.", 12f, true
-        ))
-        col.addView(Button(this).apply {
-            text = "Open App info"
-            setOnClickListener {
-                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
-            }
-        })
 
-        // ---- 2 translate
+        // ---- 2 translate (language, live, packs)
         col.addView(heading("2 · TRANSLATE"))
         col.addView(body("Translate into (source language is detected automatically)", 12f, true))
         col.addView(Spinner(this).apply {
@@ -132,7 +164,10 @@ class MainActivity : ComponentActivity() {
             if (p.getString(Prefs.TARGET, null) == null) p.edit().putString(Prefs.TARGET, "en").apply()
             onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
                 override fun onItemSelected(a: AdapterView<*>?, v: View?, pos: Int, id: Long) {
-                    if (p.getString(Prefs.TARGET, null) != tags[pos]) p.edit().putString(Prefs.TARGET, tags[pos]).apply()
+                    if (p.getString(Prefs.TARGET, null) != tags[pos]) {
+                        p.edit().putString(Prefs.TARGET, tags[pos]).apply()
+                        refreshPreviewTranslation()
+                    }
                 }
                 override fun onNothingSelected(a: AdapterView<*>?) {}
             }
@@ -147,113 +182,118 @@ class MainActivity : ComponentActivity() {
         })
         col.addView(body("On: translates as the screen changes. Off: only when you tap Translate in the notification.", 12f, true))
 
+        demoStatus = body(
+            if (p.getBoolean(Prefs.FIRST_RUN_DONE, false)) "✓ Demo ready: Chinese and Japanese are installed." else "",
+            13f
+        )
+        col.addView(demoStatus)
+        col.addView(Button(this).apply {
+            text = "Language packs"
+            setOnClickListener { startActivity(Intent(this@MainActivity, LanguagesActivity::class.java)) }
+        })
+        col.addView(body("Text scripts and translation languages, about 30 MB each. After downloading, everything works offline.", 12f, true))
+
         // ---- 3 look
         col.addView(heading("3 · LOOK"))
-        preview = TextView(this).apply {
-            text = "Hello! This is how the translation will look."
-            textSize = 18f
-            setPadding(dp(16), dp(16), dp(16), dp(16))
-        }
-        col.addView(preview)
-
-        col.addView(CheckBox(this).apply {
-            text = "Custom text colour (otherwise black or white, whichever is readable)"
-            setTextColor(Ui.fg(this@MainActivity))
-            isChecked = p.getBoolean(Prefs.TEXT_CUSTOM, false)
-            setOnCheckedChangeListener { _, c -> p.edit().putBoolean(Prefs.TEXT_CUSTOM, c).apply(); updatePreview() }
+        col.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xFFF1F1F1.toInt()) // stands in for the page being translated
+            setPadding(dp(16), dp(14), dp(16), dp(16))
+            previewOriginal = TextView(this@MainActivity).apply {
+                textSize = 16f
+                setTextColor(0xFF555555.toInt())
+            }
+            previewTranslated = TextView(this@MainActivity).apply {
+                setPadding(dp(8), dp(6), dp(8), dp(6))
+            }
+            addView(previewOriginal)
+            addView(previewTranslated, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(10) })
         })
+        col.addView(body("Live preview: a Japanese or Chinese sentence translated with your settings.", 12f, true))
+
+        // presets
+        col.addView(body("Presets", 12f, true).apply { setPadding(0, dp(12), 0, 0) })
+        val presets = Prefs.presets(this)
+        col.addView(Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
+                listOf("Choose a preset…") + presets.map { it.getString("name") }
+            )
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(a: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                    if (pos == 0) return
+                    Prefs.applyPreset(this@MainActivity, presets[pos - 1])
+                    recreate()
+                }
+                override fun onNothingSelected(a: AdapterView<*>?) {}
+            }
+        })
+        val presetRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        presetRow.addView(Button(this).apply {
+            text = "Save current look"
+            setOnClickListener { askPresetName() }
+        })
+        presetRow.addView(Button(this).apply {
+            text = "Delete preset"
+            setOnClickListener { askDeletePreset() }
+        })
+        col.addView(presetRow)
+
+        // text colour
         textColorBtn = Button(this).apply {
             setOnClickListener {
-                ColorPicker.show(this@MainActivity, p.getInt(Prefs.TEXT_COLOR, 0xFFFFE066.toInt())) { c ->
-                    p.edit().putInt(Prefs.TEXT_COLOR, c).putBoolean(Prefs.TEXT_CUSTOM, true).apply()
+                ColorPicker.show(this@MainActivity, p.getInt(Prefs.TEXT_COLOR, Prefs.DEFAULT_TEXT)) { c ->
+                    p.edit().putInt(Prefs.TEXT_COLOR, c).apply()
                     updatePreview()
                 }
             }
         }
         col.addView(textColorBtn)
 
+        // font: imported fonts only
         col.addView(body("Font", 12f, true))
         fontSpinner = Spinner(this)
         col.addView(fontSpinner)
-        setupFontSpinner()
-        col.addView(Button(this).apply {
-            text = "Upload a font (.ttf / .otf)"
+        val fontRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fontRow.addView(Button(this).apply {
+            text = "Import font (.ttf / .otf)"
             setOnClickListener { fontPicker.launch(arrayOf("*/*")) }
         })
-
-        val sizeLabel = body("", 12f, true)
-        col.addView(sizeLabel)
-        fun showSize(pct: Int) { sizeLabel.text = "Text size: $pct%" }
-        showSize(p.getInt(Prefs.SIZE_PCT, 100))
-        col.addView(SeekBar(this).apply {
-            max = 100 // 50% .. 150%
-            progress = p.getInt(Prefs.SIZE_PCT, 100) - 50
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar?, v: Int, user: Boolean) {
-                    showSize(v + 50)
-                    if (user) { p.edit().putInt(Prefs.SIZE_PCT, v + 50).apply(); updatePreview() }
-                }
-                override fun onStartTrackingTouch(s: SeekBar?) {}
-                override fun onStopTrackingTouch(s: SeekBar?) {}
-            })
-        })
-
-        val styleRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        styleRow.addView(CheckBox(this).apply {
-            text = "Bold"
-            setTextColor(Ui.fg(this@MainActivity))
-            isChecked = p.getBoolean(Prefs.BOLD, false)
-            setOnCheckedChangeListener { _, c -> p.edit().putBoolean(Prefs.BOLD, c).apply(); updatePreview() }
-        })
-        styleRow.addView(CheckBox(this).apply {
-            text = "Italic"
-            setTextColor(Ui.fg(this@MainActivity))
-            isChecked = p.getBoolean(Prefs.ITALIC, false)
-            setPadding(dp(16), 0, 0, 0)
-            setOnCheckedChangeListener { _, c -> p.edit().putBoolean(Prefs.ITALIC, c).apply(); updatePreview() }
-        })
-        col.addView(styleRow)
-
-        col.addView(CheckBox(this).apply {
-            text = "Custom background colour (otherwise matches the original)"
-            setTextColor(Ui.fg(this@MainActivity))
-            isChecked = p.getBoolean(Prefs.BG_CUSTOM, false)
-            setOnCheckedChangeListener { _, c -> p.edit().putBoolean(Prefs.BG_CUSTOM, c).apply(); updatePreview() }
-        })
-        bgColorBtn = Button(this).apply {
+        deleteFontBtn = Button(this).apply {
+            text = "Remove"
             setOnClickListener {
-                ColorPicker.show(this@MainActivity, p.getInt(Prefs.BG_COLOR, 0xFF000000.toInt())) { c ->
-                    p.edit().putInt(Prefs.BG_COLOR, c).putBoolean(Prefs.BG_CUSTOM, true).apply()
+                val name = p.getString(Prefs.FONT, "") ?: ""
+                if (name.isNotEmpty()) {
+                    File(Prefs.fontsDir(this@MainActivity), name).delete()
+                    p.edit().putString(Prefs.FONT, "").apply()
+                    setupFontSpinner()
                     updatePreview()
                 }
             }
         }
-        col.addView(bgColorBtn)
-        col.addView(body("Background opacity", 12f, true))
-        col.addView(SeekBar(this).apply {
-            max = 255
-            progress = p.getInt(Prefs.BG_ALPHA, 230)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar?, v: Int, user: Boolean) {
-                    if (user) { p.edit().putInt(Prefs.BG_ALPHA, v).apply(); updatePreview() }
-                }
-                override fun onStartTrackingTouch(s: SeekBar?) {}
-                override fun onStopTrackingTouch(s: SeekBar?) {}
-            })
-        })
+        fontRow.addView(deleteFontBtn)
+        col.addView(fontRow)
+        setupFontSpinner()
 
-        // ---- language packs
-        col.addView(heading("LANGUAGE PACKS"))
-        demoStatus = body(
-            if (p.getBoolean(Prefs.FIRST_RUN_DONE, false)) "✓ Demo ready: Chinese and Japanese are installed, translating into English." else "",
-            13f
-        )
-        col.addView(demoStatus)
-        col.addView(body("Download text scripts and translation languages (about 30 MB each). After that everything works offline.", 12f, true))
-        col.addView(Button(this).apply {
-            text = "Manage language packs"
-            setOnClickListener { startActivity(Intent(this@MainActivity, LanguagesActivity::class.java)) }
-        })
+        // size, bold, italic
+        col.addView(slider("Text size", Prefs.SIZE_PCT, 50, 150, 100) { "$it%" })
+        val styleRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        styleRow.addView(check("Bold", Prefs.BOLD, false) { updatePreview() })
+        styleRow.addView(check("Italic", Prefs.ITALIC, false) { updatePreview() }.apply { setPadding(dp(16), 0, 0, 0) })
+        col.addView(styleRow)
+
+        // highlight
+        col.addView(check("Highlight behind the text", Prefs.HL_ON, true) { updatePreview() }.apply { setPadding(0, dp(12), 0, 0) })
+        hlColorBtn = Button(this).apply {
+            setOnClickListener {
+                ColorPicker.show(this@MainActivity, p.getInt(Prefs.HL_COLOR, Prefs.DEFAULT_HL)) { c ->
+                    p.edit().putInt(Prefs.HL_COLOR, c).putBoolean(Prefs.HL_ON, true).apply()
+                    updatePreview()
+                }
+            }
+        }
+        col.addView(hlColorBtn)
+        col.addView(slider("Highlight opacity", Prefs.HL_ALPHA, 0, 255, 230) { "${it * 100 / 255}%" })
 
         // ---- app
         col.addView(heading("APP"))
@@ -271,7 +311,6 @@ class MainActivity : ComponentActivity() {
                 override fun onNothingSelected(a: AdapterView<*>?) {}
             }
         })
-
         col.addView(Switch(this).apply {
             text = "Update automatically"
             textSize = 16f
@@ -280,7 +319,7 @@ class MainActivity : ComponentActivity() {
             setPadding(0, dp(16), 0, dp(4))
             setOnCheckedChangeListener { _, on ->
                 p.edit().putBoolean(Prefs.AUTO_UPDATE, on).apply()
-                if (on) ensureInstallPermission()
+                if (on && Updater.enabled) ensureInstallPermission()
             }
         })
         updateStatus = body(
@@ -298,12 +337,16 @@ class MainActivity : ComponentActivity() {
             addView(col)
         })
         updatePreview()
+        refreshPreviewTranslation()
 
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
 
-        Packs.setupDemo(this) { msg -> demoStatus.text = msg }
+        Packs.setupDemo(this) { msg ->
+            demoStatus.text = msg
+            if (msg.startsWith("✓")) refreshPreviewTranslation()
+        }
     }
 
     override fun onResume() {
@@ -321,25 +364,20 @@ class MainActivity : ComponentActivity() {
 
     // ---- fonts
 
-    private fun fontItems(): List<Pair<String, String>> {
-        val items = Prefs.FONTS.toMutableList()
-        if (Prefs.fontFile(this).exists()) {
-            items += "Uploaded: ${p.getString(Prefs.FONT_NAME, "custom font")}" to "file"
-        }
-        return items
-    }
-
     private fun setupFontSpinner() {
-        val items = fontItems()
+        val fonts = Prefs.fonts(this)
+        val names = listOf("Phone default") + fonts.map { it.nameWithoutExtension }
         fontSpinner.onItemSelectedListener = null
-        fontSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, items.map { it.first })
-        val cur = p.getString(Prefs.FONT, "sans-serif")
-        fontSpinner.setSelection(items.indexOfFirst { it.second == cur }.coerceAtLeast(0))
+        fontSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, names)
+        val cur = p.getString(Prefs.FONT, "") ?: ""
+        fontSpinner.setSelection(fonts.indexOfFirst { it.name == cur }.let { if (it >= 0) it + 1 else 0 })
+        deleteFontBtn.isEnabled = cur.isNotEmpty() && fonts.any { it.name == cur }
         fontSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(a: AdapterView<*>?, v: View?, pos: Int, id: Long) {
-                val family = items[pos].second
-                if (family != p.getString(Prefs.FONT, "sans-serif")) {
-                    p.edit().putString(Prefs.FONT, family).apply()
+                val choice = if (pos == 0) "" else fonts[pos - 1].name
+                if (choice != (p.getString(Prefs.FONT, "") ?: "")) {
+                    p.edit().putString(Prefs.FONT, choice).apply()
+                    deleteFontBtn.isEnabled = choice.isNotEmpty()
                     updatePreview()
                 }
             }
@@ -347,14 +385,69 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // ---- preview (translates a real Japanese / Chinese sentence with the current settings)
+
     private fun updatePreview() {
         val s = Prefs.style(this)
-        preview.setBackgroundColor(s.bgColor ?: 0xFFEDEDED.toInt())
-        preview.setTextColor(s.textColor ?: Color.BLACK)
-        preview.typeface = s.typeface
-        preview.textSize = 18f * s.sizeScale
-        textColorBtn.text = "Text colour  #%06X".format(p.getInt(Prefs.TEXT_COLOR, 0xFFFFE066.toInt()) and 0xFFFFFF)
-        bgColorBtn.text = "Background colour  #%06X".format(p.getInt(Prefs.BG_COLOR, 0xFF000000.toInt()) and 0xFFFFFF)
+        previewTranslated.setTextColor(s.textColor)
+        previewTranslated.typeface = s.typeface
+        previewTranslated.textSize = 18f * s.sizeScale
+        previewTranslated.setBackgroundColor(s.highlight ?: 0x00000000)
+        textColorBtn.text = "Text colour  #%06X".format(s.textColor and 0xFFFFFF)
+        hlColorBtn.text = "Highlight colour  #%06X".format(p.getInt(Prefs.HL_COLOR, Prefs.DEFAULT_HL) and 0xFFFFFF)
+    }
+
+    private fun refreshPreviewTranslation() {
+        val target = p.getString(Prefs.TARGET, "en") ?: "en"
+        val (src, sample) = if (target == "ja") "zh" to SAMPLE_ZH else "ja" to SAMPLE_JA
+        previewOriginal.text = sample
+        previewTranslated.text = "Translating…"
+        previewJob?.cancel()
+        previewJob = lifecycleScope.launch {
+            val tr = Translation.getClient(
+                TranslatorOptions.Builder().setSourceLanguage(src).setTargetLanguage(target).build()
+            )
+            try {
+                tr.downloadModelIfNeeded(DownloadConditions.Builder().build()).await()
+                previewTranslated.text = tr.translate(sample).await()
+            } catch (e: Exception) {
+                previewTranslated.text = "Waiting for the language download (needs internet once)…"
+            } finally {
+                tr.close()
+            }
+        }
+    }
+
+    // ---- presets
+
+    private fun askPresetName() {
+        val input = EditText(this).apply { hint = "Preset name" }
+        AlertDialog.Builder(this)
+            .setTitle("Save current look")
+            .setView(input)
+            .setPositiveButton("Save") { _, _ ->
+                val name = input.text.toString().trim()
+                if (name.isNotEmpty()) {
+                    Prefs.savePreset(this, name)
+                    recreate()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun askDeletePreset() {
+        val presets = Prefs.presets(this)
+        if (presets.isEmpty()) {
+            Toast.makeText(this, "No presets saved yet.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val names = presets.map { it.getString("name") }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Delete which preset?")
+            .setItems(names) { _, i -> Prefs.deletePreset(this, names[i]); recreate() }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     // ---- updates
@@ -370,5 +463,10 @@ class MainActivity : ComponentActivity() {
         if (Updater.enabled && !ensureInstallPermission()) return
         updateStatus.text = "Checking…"
         lifecycleScope.launch { updateStatus.text = Updater.checkAndInstall(this@MainActivity) }
+    }
+
+    override fun onDestroy() {
+        previewJob?.cancel()
+        super.onDestroy()
     }
 }
