@@ -1,5 +1,22 @@
 # Screen Translator (Android)
 
+> Reads the foreign text on your screen and writes the translation on top of it, because switching to a translator app was apparently too much effort for everyone involved.
+
+**What it does:** you stare at something in a language you can't read. This puts the English (or whatever you picked) right over it. No copying, no screenshots, no tab-juggling. It's the same trick Samsung does on photos, except it works on literally anything you're looking at.
+
+**How lazy is it?**
+- Runs entirely on your phone. No account, no cloud, no one reading your screen but you and a very focused little model.
+- Live mode translates automatically. You do nothing. Frankly, this is the dream.
+- Controls are in a notification, so you don't even have to open the app. We respect your commitment to not trying.
+- Updates itself. You're not going to check for updates anyway, so it just does it.
+- Dark mode, because your retinas have suffered enough.
+- You can pick the font, colour, size, bold and italic, in case "readable" wasn't enough of a personality.
+
+**What it won't do:** translate apps that block screenshots (your bank, mostly, and some video apps), and it won't make a bad translation good. It translates what's there. If the original was nonsense, you now have nonsense in English.
+
+**Setup, the short version:** install it, turn on Accessibility, wait for the demo languages (Chinese and Japanese into English) to download. That's it. Everything else is optional, which is how we like it.
+
+
 Captures your screen and paints translated text over the original text, much like Samsung's
 photo translate. Everything runs on-device:
 
