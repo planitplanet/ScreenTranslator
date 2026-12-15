@@ -35,6 +35,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
@@ -409,6 +410,34 @@ class MainActivity : ComponentActivity() {
         opRow.addView(combo(Prefs.HL_ALPHA, 230, listOf(0, 25, 50, 75, 90, 100), 0, 100,
             { it * 100 / 255 }, { it * 255 / 100 }))
         c2.addView(opRow)
+
+        // ---- motion
+        val c4 = card(); col.addView(c4)
+        c4.addView(heading("MOTION"))
+        val hz = Math.round(display?.refreshRate ?: 60f)
+        val stops = Prefs.motionStops(hz)
+        val motionLabel = body("", 14f)
+        fun showMotion(v: Int) {
+            motionLabel.text = if (v == 0) "Hide while moving" else "Keep up while moving: $v fps"
+        }
+        val cur = p.getInt(Prefs.MOTION_FPS, 10)
+        showMotion(cur)
+        c4.addView(motionLabel)
+        c4.addView(SeekBar(this).apply {
+            max = stops.size - 1
+            progress = stops.indexOf(stops.minByOrNull { kotlin.math.abs(it - cur) } ?: 0).coerceAtLeast(0)
+            progressTintList = ColorStateList.valueOf(0xFF4F8CFF.toInt())
+            thumbTintList = ColorStateList.valueOf(0xFF4F8CFF.toInt())
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, v: Int, user: Boolean) {
+                    showMotion(stops[v])
+                    if (user) p.edit().putInt(Prefs.MOTION_FPS, stops[v]).apply()
+                }
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) {}
+            })
+        })
+        c4.addView(body("0 hides the translation while you scroll. 1 to 30 slides it along with the page that many times a second, in step with your ${hz} Hz screen. Apps that don't report scrolling hide it instead.", 11f, true))
 
         // ---- app
         val c3 = card(); col.addView(c3)

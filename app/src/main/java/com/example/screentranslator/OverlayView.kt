@@ -24,6 +24,9 @@ class OverlayView(ctx: Context) : View(ctx) {
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val d = resources.displayMetrics.density
 
+    private var offX = 0f
+    private var offY = 0f
+
     val hasContent: Boolean get() = blocks.isNotEmpty()
 
     fun setBlocks(blocks: List<TBlock>, sx: Float, sy: Float, style: Style) {
@@ -31,7 +34,14 @@ class OverlayView(ctx: Context) : View(ctx) {
         this.sx = sx
         this.sy = sy
         this.style = style
+        offX = 0f; offY = 0f
         rebuild()
+    }
+
+    /** Slide everything by a few pixels (page scrolling) without re-reading the screen. */
+    fun shiftBy(dx: Float, dy: Float) {
+        offX += dx; offY += dy
+        invalidate()
     }
 
     /** Re-style what is already on screen (user changed colour or font). */
@@ -43,6 +53,7 @@ class OverlayView(ctx: Context) : View(ctx) {
     fun clear() {
         blocks = emptyList()
         items = emptyList()
+        offX = 0f; offY = 0f
         invalidate()
     }
 
@@ -95,6 +106,7 @@ class OverlayView(ctx: Context) : View(ctx) {
             .build()
 
     override fun onDraw(canvas: Canvas) {
+        canvas.translate(offX, offY)
         for (item in items) {
             // Cover the original text with its own background, then lay the highlight on top.
             bgPaint.color = item.cover

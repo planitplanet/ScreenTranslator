@@ -29,6 +29,7 @@ object Prefs {
     const val THEME = "theme"          // 0 system, 1 light, 2 dark
     const val FIRST_RUN_DONE = "first_run_done"
     const val AUTO_UPDATE = "auto_update"
+    const val MOTION_FPS = "motion_fps"        // 0 = hide while scrolling, else follow the page at this many updates/second
     /** Bumped when a text-script pack is installed so the service reloads its recognisers. */
     const val SCRIPTS_REV = "scripts_rev"
 
@@ -128,6 +129,9 @@ object Prefs {
     fun setDownloaded(c: Context, langs: Set<String>) {
         sp(c).edit().putString(DOWNLOADED, langs.sorted().joinToString(",")).apply()
     }
+
+    /** Every rate that fits the screen's refresh evenly (so updates land on real frames), plus 0 = hide. */
+    fun motionStops(hz: Int): List<Int> = listOf(0) + (1..30).filter { hz % it == 0 }
 
     /** The one pack the main screen and notification choose. */
     fun selectPack(c: Context, lang: String) = setActivePacks(c, setOf(lang))

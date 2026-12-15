@@ -18,6 +18,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.util.DisplayMetrics
+import android.os.SystemClock
+import android.view.Choreographer
 import android.view.Display
 import android.view.Gravity
 import android.view.View
@@ -82,6 +84,28 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
     private var gen = 0          // bumped whenever the overlay is cleared
     private var retries = 0
 
+    // Keeping up with scrolling: boxes slide by the reported scroll distance, on display frame ticks.
+    private var motionFps = 10
+    private var hz = 60
+    private var pendX = 0f
+    private var pendY = 0f
+    private var frameN = 0
+    private var lastScrollAt = 0L
+    private var frameQueued = false
+    private val frameCb = Choreographer.FrameCallback {
+        frameQueued = false
+        val step = maxOf(1, hz / maxOf(1, motionFps))
+        if (++frameN >= step) {
+            frameN = 0
+            if (pendX != 0f || pendY != 0f) { overlay?.shiftBy(pendX, pendY); pendX = 0f; pendY = 0f }
+        }
+        if (SystemClock.uptimeMillis() - lastScrollAt < 250) queueFrame()
+    }
+
+    private fun queueFrame() {
+        if (!frameQueued) { frameQueued = true; Choreographer.getInstance().postFrameCallback(frameCb) }
+    }
+
     // ---------------------------------------------------------------- lifecycle
 
     override fun onServiceConnected() {
@@ -95,6 +119,8 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
         live = prefs.getBoolean(Prefs.LIVE, true)
         enabled = prefs.getBoolean(Prefs.ENABLED, true)
         readScreenSize()
+        motionFps = prefs.getInt(Prefs.MOTION_FPS, 10)
+        AppLog.i("motion", "refresh=${hz}Hz fps=$motionFps")
         addOverlay()
         registerReceivers()
         reloadPacks()
@@ -119,6 +145,17 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
         if (event.eventType == AccessibilityEvent.TYPE_TOUCH_INTERACTION_END) {
             onChange()
             return
+        }
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
+            lastScrollAt = SystemClock.uptimeMillis()
+            val dx = event.scrollDeltaX
+            val dy = event.scrollDeltaY
+            if (motionFps > 0 && overlay?.hasContent == true && (dx != 0 || dy != 0)) {
+                pendX -= dx; pendY -= dy   // content moves opposite to the scroll position
+                queueFrame()
+                onChange()                 // one real re-read once it stops
+                return
+            }
         }
         // The page changed under the old translations: drop them now instead of leaving them floating.
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
@@ -174,6 +211,7 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
                 postNotification()
             }
             Prefs.CUR_LOOK, Prefs.DOWNLOADED -> postNotification()
+            Prefs.MOTION_FPS -> motionFps = sp.getInt(Prefs.MOTION_FPS, 10)
             Prefs.AUTO_UPDATE, Prefs.THEME, Prefs.FIRST_RUN_DONE, Prefs.PRESETS -> {}
             else -> overlay?.setStyle(Prefs.style(this)) // a look setting changed
         }
@@ -228,6 +266,7 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
         @Suppress("DEPRECATION") display.getRealMetrics(m)
         screenW = m.widthPixels
         screenH = m.heightPixels
+        hz = Math.round(display.refreshRate).coerceAtLeast(30)
     }
 
     // ---------------------------------------------------------------- capture
@@ -280,6 +319,8 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
 
     private suspend fun tick() = mutex.withLock {
         if (!active()) return@withLock
+        // Still scrolling: wait until it stops before reading the screen.
+        if (SystemClock.uptimeMillis() - lastScrollAt < SETTLE_MS) { dirty = true; return@withLock }
         val raw = screenshot() ?: run {
             if (retries++ < 2) { AppLog.i("scan", "screenshot failed, retrying"); dirty = true }
             return@withLock
