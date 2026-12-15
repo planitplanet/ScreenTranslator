@@ -25,7 +25,7 @@ import java.util.Locale
 
 /**
  * Language packs. A pack is a source language: tick it Active and only text in that language
- * gets translated. Any number can be active; saved sets of them are pack presets.
+ * gets translated. The main screen and the notification pick one; tick several here if you want more.
  */
 class LanguagesActivity : ComponentActivity() {
 
@@ -39,7 +39,6 @@ class LanguagesActivity : ComponentActivity() {
     private var downloaded = emptySet<String>()
     private val busy = HashSet<String>()
     private var updating = false
-    private lateinit var presetSpinner: Spinner
 
     private fun label(tag: String) =
         Locale.forLanguageTag(tag).getDisplayName(Locale.getDefault()).replaceFirstChar { it.uppercase() }
@@ -91,17 +90,6 @@ class LanguagesActivity : ComponentActivity() {
             col.addView(r)
         }
 
-        // ---- pack presets
-        col.addView(heading("PACK PRESETS"))
-        col.addView(note("Save the languages you have ticked Active below as a preset. The notification cycles through them."))
-        presetSpinner = Spinner(this)
-        col.addView(presetSpinner)
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row.addView(Button(this).apply { text = "Save active as preset"; setOnClickListener { askPresetName() } })
-        row.addView(Button(this).apply { text = "Delete preset"; setOnClickListener { askDeletePreset() } })
-        col.addView(row)
-        setupPresetSpinner()
-
         // ---- translation languages
         col.addView(heading("LANGUAGES"))
         col.addView(note(
@@ -131,6 +119,7 @@ class LanguagesActivity : ComponentActivity() {
         refreshScripts()
         mgr.getDownloadedModels(TranslateRemoteModel::class.java).addOnSuccessListener { set ->
             downloaded = set.map { it.language }.toSet()
+            Prefs.setDownloaded(this, downloaded)
             renderLanguages()
         }
         renderLanguages()
@@ -182,60 +171,6 @@ class LanguagesActivity : ComponentActivity() {
         val now = Prefs.activePacks(this).toMutableSet()
         if (on) now += tag else now -= tag
         Prefs.setActivePacks(this, now)
-        p.edit().putString(Prefs.CUR_PACK, "").apply() // no longer exactly a saved preset
-    }
-
-    // ---------------------------------------------------------------- presets
-
-    private fun setupPresetSpinner() {
-        val presets = Prefs.packPresets(this)
-        presetSpinner.onItemSelectedListener = null
-        presetSpinner.adapter = ArrayAdapter(
-            this, android.R.layout.simple_spinner_dropdown_item,
-            listOf("Choose a pack preset…") + presets.map { it.getString("name") }
-        )
-        presetSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(a: AdapterView<*>?, v: View?, pos: Int, id: Long) {
-                if (pos == 0) return
-                Prefs.applyPackPreset(this@LanguagesActivity, presets[pos - 1])
-                renderLanguages()
-            }
-            override fun onNothingSelected(a: AdapterView<*>?) {}
-        }
-    }
-
-    private fun askPresetName() {
-        if (Prefs.activePacks(this).isEmpty()) {
-            Toast.makeText(this, "Tick at least one language Active first.", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val input = EditText(this).apply { hint = "Preset name" }
-        AlertDialog.Builder(this)
-            .setTitle("Save active packs")
-            .setView(input)
-            .setPositiveButton("Save") { _, _ ->
-                val name = input.text.toString().trim()
-                if (name.isNotEmpty()) {
-                    Prefs.savePackPreset(this, name)
-                    setupPresetSpinner()
-                }
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun askDeletePreset() {
-        val presets = Prefs.packPresets(this)
-        if (presets.isEmpty()) {
-            Toast.makeText(this, "No pack presets saved yet.", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val names = presets.map { it.getString("name") }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("Delete which preset?")
-            .setItems(names) { _, i -> Prefs.deletePackPreset(this, names[i]); setupPresetSpinner() }
-            .setNegativeButton("Cancel", null)
-            .show()
     }
 
     // ---------------------------------------------------------------- downloads

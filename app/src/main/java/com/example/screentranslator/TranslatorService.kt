@@ -159,8 +159,8 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
                 reloadPacks()
                 postNotification()
             }
-            Prefs.CUR_LOOK, Prefs.CUR_PACK -> postNotification()
-            Prefs.AUTO_UPDATE, Prefs.THEME, Prefs.FIRST_RUN_DONE, Prefs.PRESETS, Prefs.PACK_PRESETS -> {}
+            Prefs.CUR_LOOK, Prefs.DOWNLOADED -> postNotification()
+            Prefs.AUTO_UPDATE, Prefs.THEME, Prefs.FIRST_RUN_DONE, Prefs.PRESETS -> {}
             else -> overlay?.setStyle(Prefs.style(this)) // a look setting changed
         }
     }
@@ -384,7 +384,7 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
     private fun postNotification() {
         if (!enabled) return
         val lookName = (prefs.getString(Prefs.CUR_LOOK, "") ?: "").ifEmpty { "Default" }
-        val packName = (prefs.getString(Prefs.CUR_PACK, "") ?: "").ifEmpty { packNames() }
+        val packName = packNames()
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val b = NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_view)
@@ -412,14 +412,14 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
     }
 
     private fun nextPack() {
-        val list = Prefs.packPresets(this)
+        val list = Prefs.packChoices(this)
         if (list.isEmpty()) {
-            toast("No pack presets yet. Save one in Language packs.")
+            toast("No languages downloaded yet. Open the app and add one.")
             return
         }
-        val cur = prefs.getString(Prefs.CUR_PACK, "") ?: ""
-        val i = list.indexOfFirst { it.getString("name") == cur }
-        Prefs.applyPackPreset(this, list[(i + 1) % list.size])
+        val cur = Prefs.activePacks(this).firstOrNull()
+        val i = list.indexOf(cur)
+        Prefs.selectPack(this, list[(i + 1) % list.size])
     }
 
     private fun toast(msg: String) {

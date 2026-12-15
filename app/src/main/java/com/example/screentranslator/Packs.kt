@@ -43,7 +43,7 @@ object Packs {
         installScripts(ctx, Scripts.ALL.filter { it.id in DEMO_SCRIPTS }) { scriptsOk ->
             downloadModels(DEMO_LANGS) { modelsOk ->
                 if (scriptsOk && modelsOk) {
-                    p.edit().putBoolean(Prefs.FIRST_RUN_DONE, true)
+                    p.edit().putBoolean(Prefs.FIRST_RUN_DONE, true).putString(Prefs.DOWNLOADED, "en,ja,zh")
                         .putInt(Prefs.SCRIPTS_REV, p.getInt(Prefs.SCRIPTS_REV, 0) + 1).apply()
                     status("✓ Demo ready. Open a Chinese or Japanese page and it will show in English.")
                 } else {

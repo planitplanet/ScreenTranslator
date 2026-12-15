@@ -24,9 +24,8 @@ object Prefs {
     const val PRESETS = "presets"
     const val ENABLED = "enabled"              // master switch; swiping the notification away turns it off
     const val ACTIVE_PACKS = "active_packs"    // comma-separated source languages, e.g. "ja,zh"
-    const val PACK_PRESETS = "pack_presets"
+    const val DOWNLOADED = "downloaded_langs"  // comma-separated languages whose model is on the phone
     const val CUR_LOOK = "cur_look"            // name of the look preset last applied
-    const val CUR_PACK = "cur_pack"            // name of the pack preset last applied
     const val THEME = "theme"          // 0 system, 1 light, 2 dark
     const val FIRST_RUN_DONE = "first_run_done"
     const val AUTO_UPDATE = "auto_update"
@@ -120,30 +119,16 @@ object Prefs {
         sp(c).edit().putString(ACTIVE_PACKS, langs.sorted().joinToString(",")).apply()
     }
 
-    fun packPresets(c: Context): List<JSONObject> {
-        val arr = runCatching { JSONArray(sp(c).getString(PACK_PRESETS, "[]")) }.getOrDefault(JSONArray())
-        return (0 until arr.length()).map { arr.getJSONObject(it) }
+    /** Source languages the user can pick as the pack (downloaded, English excluded), Japanese and Chinese first. */
+    fun packChoices(c: Context): List<String> {
+        val got = (sp(c).getString(DOWNLOADED, "ja,zh") ?: "").split(',').map { it.trim() }.filter { it.isNotEmpty() && it != "en" }
+        return got.sortedBy { listOf("ja", "zh").indexOf(it).let { i -> if (i < 0) 99 else i } }
     }
 
-    private fun writePackPresets(c: Context, list: List<JSONObject>) {
-        val arr = JSONArray()
-        list.forEach { arr.put(it) }
-        sp(c).edit().putString(PACK_PRESETS, arr.toString()).apply()
+    fun setDownloaded(c: Context, langs: Set<String>) {
+        sp(c).edit().putString(DOWNLOADED, langs.sorted().joinToString(",")).apply()
     }
 
-    fun savePackPreset(c: Context, name: String) {
-        val o = JSONObject().put("name", name).put("langs", activePacks(c).sorted().joinToString(","))
-        writePackPresets(c, packPresets(c).filter { it.getString("name") != name } + o)
-        sp(c).edit().putString(CUR_PACK, name).apply()
-    }
-
-    fun applyPackPreset(c: Context, o: JSONObject) {
-        sp(c).edit()
-            .putString(ACTIVE_PACKS, o.optString("langs", ""))
-            .putString(CUR_PACK, o.optString("name", ""))
-            .apply()
-    }
-
-    fun deletePackPreset(c: Context, name: String) =
-        writePackPresets(c, packPresets(c).filter { it.getString("name") != name })
+    /** The one pack the main screen and notification choose. */
+    fun selectPack(c: Context, lang: String) = setActivePacks(c, setOf(lang))
 }
