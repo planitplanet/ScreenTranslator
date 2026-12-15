@@ -447,9 +447,7 @@ class MainActivity : ComponentActivity() {
 
     private fun askNotifications() {
         needNotifAfter = false
-        if (Build.VERSION.SDK_INT < 33 ||
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-        ) return
+        if (notificationsAllowed()) return
         AlertDialog.Builder(this)
             .setTitle("Allow notifications")
             .setMessage("The notification is your remote: it holds the Look and Pack buttons, and swiping it away turns translation off.")
@@ -458,11 +456,20 @@ class MainActivity : ComponentActivity() {
             .show()
     }
 
+    /** True if our accessibility service is on. Checks both Android's service list and the raw setting. */
     private fun isServiceEnabled(): Boolean {
-        val enabled = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
-        val cn = ComponentName(this, TranslatorService::class.java)
-        return enabled.split(':').any { it.equals(cn.flattenToString(), true) || it.equals(cn.flattenToShortString(), true) }
+        val am = getSystemService(android.view.accessibility.AccessibilityManager::class.java)
+        val viaManager = am?.getEnabledAccessibilityServiceList(android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+            ?.any { it.resolveInfo?.serviceInfo?.packageName == packageName } == true
+        if (viaManager) return true
+        val raw = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
+        return raw.split(':').any { it.startsWith("$packageName/") }
     }
+
+    private fun notificationsAllowed(): Boolean =
+        androidx.core.app.NotificationManagerCompat.from(this).areNotificationsEnabled() &&
+            (Build.VERSION.SDK_INT < 33 ||
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
 
     // ---- pack drop-down
 
