@@ -14,7 +14,10 @@ import kotlin.math.min
 /** Full-screen, touch-transparent view that paints translated text over the original text. */
 class OverlayView(ctx: Context) : View(ctx) {
 
-    private class Item(val orig: RectF, val rect: RectF, val layout: StaticLayout, val cover: Int, val highlight: Int?)
+    private class Item(
+        val orig: RectF, val rect: RectF, val layout: StaticLayout?, val cover: Int, val highlight: Int?,
+        val glyphs: List<String> = emptyList(), val rows: Int = 0, val cell: Float = 0f, val fg: Int = 0,
+    )
 
     private var blocks: List<TBlock> = emptyList()
     private var sx = 1f
@@ -62,6 +65,7 @@ class OverlayView(ctx: Context) : View(ctx) {
             val r = RectF(b.rect.left * sx, b.rect.top * sy, b.rect.right * sx, b.rect.bottom * sy)
             r.inset(-2f * d, -1f * d)
             // Tall narrow box = vertical writing. In standard layout the translation goes horizontal, as whole words.
+            if (style.vertical && b.text.isNotEmpty()) return@map placeVertical(b.text, r, b.bg)
             val vertical = style.standard && b.text.isNotEmpty() && r.height() > 1.6f * r.width()
             val (layout, rect) = if (vertical) placeWide(b.text, r, style.textColor) else place(b.text, r, style.textColor)
             Item(RectF(r), rect, layout, b.bg, style.highlight)
@@ -94,6 +98,33 @@ class OverlayView(ctx: Context) : View(ctx) {
         }
         val h = max(r.height(), layout.height + 2 * d)
         return layout to RectF(r.left, r.centerY() - h / 2, r.right, r.centerY() + h / 2)
+    }
+
+    /** Vertical writing (Chinese / Japanese): characters top to bottom, columns right to left. */
+    private fun placeVertical(text: String, r: RectF, cover: Int): Item {
+        val sw = resources.displayMetrics.widthPixels.toFloat()
+        val sh = resources.displayMetrics.heightPixels.toFloat()
+        val glyphs = ArrayList<String>()
+        text.codePoints().forEach { if (!Character.isWhitespace(it)) glyphs += String(Character.toChars(it)) }
+        if (glyphs.isEmpty()) return Item(RectF(r), RectF(r), null, cover, style.highlight)
+        var cell = min(style.maxSizePx, 18 * d) * 1.1f
+        val floorCell = min(9 * d, style.maxSizePx) * 1.1f
+        val maxH = min(sh * 0.6f, max(r.height(), 8 * cell))
+        val maxW = min(sw * 0.5f, max(r.width() * 3f, 6 * cell))
+        var rows: Int
+        var cols: Int
+        while (true) {
+            rows = max(1, (maxH / cell).toInt())
+            cols = (glyphs.size + rows - 1) / rows
+            if (cols * cell <= maxW || cell <= floorCell) break
+            cell = max(floorCell, cell - d)
+        }
+        rows = min(rows, glyphs.size)
+        val bw = cols * cell + 4 * d
+        val bh = rows * cell + 2 * d
+        val left = (r.centerX() - bw / 2).coerceIn(0f, max(0f, sw - bw))
+        val top = (r.centerY() - bh / 2).coerceIn(0f, max(0f, sh - bh))
+        return Item(RectF(r), RectF(left, top, left + bw, top + bh), null, cover, style.highlight, glyphs, rows, cell, style.textColor)
     }
 
     /** Horizontal layout for a tall narrow (vertical-writing) box, centred on it and kept on screen. */
@@ -129,6 +160,25 @@ class OverlayView(ctx: Context) : View(ctx) {
             .setEllipsize(TextUtils.TruncateAt.END)
             .build()
 
+    private val glyphPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+
+    private fun drawVertical(canvas: Canvas, item: Item) {
+        glyphPaint.color = item.fg
+        glyphPaint.typeface = style.typeface
+        glyphPaint.textSize = item.cell / 1.1f
+        val fm = glyphPaint.fontMetrics
+        val baseOffset = (item.cell - (fm.descent - fm.ascent)) / 2f - fm.ascent
+        val right = item.rect.right - 2 * d
+        item.glyphs.forEachIndexed { i, g ->
+            val col = i / item.rows       // column 0 is the rightmost
+            val row = i % item.rows
+            var cx = right - col * item.cell - item.cell / 2f
+            var cy = item.rect.top + d + row * item.cell + baseOffset
+            if (g in "、。，．,.") { cx += item.cell * 0.28f; cy -= item.cell * 0.3f } // punctuation sits top right in vertical text
+            canvas.drawText(g, cx, cy, glyphPaint)
+        }
+    }
+
     override fun onDraw(canvas: Canvas) {
         canvas.translate(offX, offY)
         for (item in items) {
@@ -140,13 +190,15 @@ class OverlayView(ctx: Context) : View(ctx) {
                 bgPaint.color = it
                 canvas.drawRoundRect(item.rect, 4 * d, 4 * d, bgPaint)
             }
-            canvas.save()
-            canvas.translate(
-                item.rect.left + 2 * d,
-                item.rect.top + (item.rect.height() - item.layout.height) / 2f
-            )
-            item.layout.draw(canvas)
-            canvas.restore()
+            if (item.layout != null) {
+                canvas.save()
+                canvas.translate(
+                    item.rect.left + 2 * d,
+                    item.rect.top + (item.rect.height() - item.layout.height) / 2f
+                )
+                item.layout.draw(canvas)
+                canvas.restore()
+            } else if (item.glyphs.isNotEmpty()) drawVertical(canvas, item)
         }
     }
 }

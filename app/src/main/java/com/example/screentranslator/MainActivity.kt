@@ -413,6 +413,9 @@ class MainActivity : ComponentActivity() {
         c2.addView(switchRow("Standard text layout", Prefs.FORCE_STD, true))
         c2.addView(body("Lays the translation out in the normal reading direction of the language you translate into, as whole words, even when the original is vertical.", 11f, true))
 
+        c2.addView(switchRow("Vertical for Chinese and Japanese", Prefs.VERT, false))
+        c2.addView(body("When you translate into Chinese or Japanese, write it top to bottom in columns from the right. Every other language keeps its own normal direction.", 11f, true))
+
         // colours side by side
         val colourRow = row()
         textColorBtn = small("") {
