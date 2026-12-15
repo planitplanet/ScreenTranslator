@@ -36,6 +36,7 @@ class LanguagesActivity : ComponentActivity() {
     private val scriptRows = ArrayList<Pair<ScriptPack, TextView>>()
     private val langRows = HashMap<String, TextView>()
     private val langChecks = HashMap<String, CheckBox>()
+    private val langLines = HashMap<String, LinearLayout>()
     private var downloaded = emptySet<String>()
     private val busy = HashSet<String>()
     private var updating = false
@@ -96,12 +97,20 @@ class LanguagesActivity : ComponentActivity() {
             "Tap a name to download (about 30 MB) or delete it. Tick Active to translate text in that language. " +
                 "English is downloaded too, because most pairs go through it."
         ))
+        val search = EditText(this).apply {
+            hint = "Search languages"
+            setSingleLine()
+            textSize = 14f
+            setTextColor(Ui.fg(this@LanguagesActivity)); setHintTextColor(Ui.muted(this@LanguagesActivity))
+        }
+        col.addView(search)
         for (tag in tags) {
             val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL }
             val cb = CheckBox(this).apply {
                 setOnCheckedChangeListener { _, on -> if (!updating) setActive(tag, on) }
             }
             langChecks[tag] = cb
+            langLines[tag] = line
             val r = rowText { onLanguageTap(tag) }
             langRows[tag] = r
             line.addView(cb)
@@ -109,6 +118,16 @@ class LanguagesActivity : ComponentActivity() {
             col.addView(line)
         }
 
+        search.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) {
+                val q = s.toString().trim().lowercase()
+                for ((tag, line) in langLines) {
+                    line.visibility = if (q.isEmpty() || label(tag).lowercase().contains(q) || tag.contains(q)) View.VISIBLE else View.GONE
+                }
+            }
+        })
         setContentView(ScrollView(this).apply { setBackgroundColor(Ui.bg(this@LanguagesActivity)); addView(col) })
         refresh()
     }

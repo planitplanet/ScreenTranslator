@@ -66,6 +66,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var deleteFontBtn: Button
     private lateinit var packSpinner: Spinner
     private var promptsShown = false
+    private lateinit var accStatus: TextView
     private var packChoices = emptyList<String>()
 
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
@@ -398,6 +399,8 @@ class MainActivity : ComponentActivity() {
         fontRow.addView(small("Import") { fontPicker.launch(arrayOf("*/*")) })
         fontRow.addView(deleteFontBtn)
         c2.addView(fontRow)
+        c2.addView(small("Browse fonts…") { startActivity(Intent(this, FontsActivity::class.java)) }
+            .apply { layoutParams = LinearLayout.LayoutParams(-1, dp(36)).apply { topMargin = dp(4) } })
         setupFontSpinner()
 
         // size, bold, italic: one line
@@ -480,6 +483,11 @@ class MainActivity : ComponentActivity() {
         c3.addView(switchRow("Update automatically", Prefs.AUTO_UPDATE, true) { on ->
             if (on && Updater.enabled) ensureInstallPermission()
         })
+        val accRow = row()
+        accStatus = body(accessibilityText(), 14f)
+        accRow.addView(accStatus, LinearLayout.LayoutParams(0, -2, 1f))
+        accRow.addView(small("Open settings") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
+        c3.addView(accRow)
         val verRow = row()
         updateStatus = body(
             "Version ${BuildConfig.VERSION_NAME}" + if (Updater.enabled) "" else " · updates work in the GitHub build",
@@ -512,28 +520,15 @@ class MainActivity : ComponentActivity() {
         setupPackSpinner()
         if (!promptsShown) {
             promptsShown = true
-            askAccessibility()
-        } else if (needNotifAfter) askNotifications() // back from Accessibility settings
+            askNotifications()
+        }
+        if (::accStatus.isInitialized) accStatus.text = accessibilityText()
+        if (::fontSpinner.isInitialized) setupFontSpinner() // fonts may have been added in Browse fonts
     }
 
     // ---- first-open pop-ups: Accessibility, then notifications
 
-    private fun askAccessibility() {
-        // Switched on in Settings, or already running: it works, so don't ask.
-        if (isServiceEnabled()) { askNotifications(); return }
-        cardDialog(
-            "Turn on Accessibility",
-            "Screen Translator reads the screen through Android Accessibility. Open Settings, pick Screen Translator, and switch it on. Nothing is recorded or sent anywhere.",
-            null, "Open settings",
-            { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); needNotifAfter = true },
-            "Not now", { askNotifications() }
-        ).show()
-    }
-
-    private var needNotifAfter = false
-
     private fun askNotifications() {
-        needNotifAfter = false
         if (notificationsAllowed()) return
         cardDialog(
             "Allow notifications",
@@ -541,6 +536,8 @@ class MainActivity : ComponentActivity() {
             null, "Allow", { notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS) }, "Not now"
         ).show()
     }
+
+    private fun accessibilityText() = if (isServiceEnabled()) "Accessibility: on" else "Accessibility: off (needed)"
 
     /** True if our accessibility service is on. Checks both Android's service list and the raw setting. */
     private fun isServiceEnabled(): Boolean {

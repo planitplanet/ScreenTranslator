@@ -23,6 +23,9 @@
         </activity>
 
         <activity
+            android:name=".FontsActivity"
+            android:exported="false" />
+        <activity
             android:name=".LanguagesActivity"
             android:exported="false" />
 

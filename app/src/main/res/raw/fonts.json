@@ -1,0 +1,157 @@
+{
+ "note": "Free fonts from Google Fonts (open licence: OFL / Apache). Add entries here and the app's Browse fonts screen shows them without an app update.",
+ "fonts": [
+  {
+   "name": "Noto Sans JP",
+   "for": "Japanese",
+   "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/notosansjp/NotoSansJP%5Bwght%5D.ttf",
+   "file": "NotoSansJP.ttf",
+   "bytes": 9589900,
+   "license": "Open Font License"
+  },
+  {
+   "name": "Noto Sans SC",
+   "for": "Chinese (Simplified)",
+   "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf",
+   "file": "NotoSansSC.ttf",
+   "bytes": 17772300,
+   "license": "Open Font License"
+  },
+  {
+   "name": "Noto Sans TC",
+   "for": "Chinese (Traditional)",
+   "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/notosanstc/NotoSansTC%5Bwght%5D.ttf",
+   "file": "NotoSansTC.ttf",
+   "bytes": 11941968,
+   "license": "Open Font License"
+  },
+  {
+   "name": "Noto Sans KR",
+   "for": "Korean",
+   "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/notosanskr/NotoSansKR%5Bwght%5D.ttf",
+   "file": "NotoSansKR.ttf",
+   "bytes": 10414588,
+   "license": "Open Font License"
+  },
+  {
+   "name": "Noto Serif JP",
+   "for": "Japanese, serif",
+   "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/notoserifjp/NotoSerifJP%5Bwght%5D.ttf",
+   "file": "NotoSerifJP.ttf",
+   "bytes": 13574352,
+   "license": "Open Font License"
+  },
+  {
+   "name": "Noto Serif SC",
+   "for": "Chinese (Simplified), serif",
+   "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/notoserifsc/NotoSerifSC%5Bwght%5D.ttf",
+   "file": "NotoSerifSC.ttf",
+   "bytes": 25125512,
+   "license": "Open Font License"
+  },
+  {
+   "name": "Zen Kaku Gothic New",
+   "for": "Japanese, small file",
+   "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/zenkakugothicnew/ZenKakuGothicNew-Regular.ttf",
+   "file": "ZenKakuGothicNew.ttf",
+   "bytes": 2360248,
+   "license": "Open Font License"
+  },
+  {
+   "name": "Klee One",
+   "for": "Japanese, handwriting",
+   "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/kleeone/KleeOne-Regular.ttf",
+   "file": "KleeOne.ttf",
+   "bytes": 8724204,
+   "license": "Open Font License"
+  },
+  {
+   "name": "M PLUS Rounded 1c",
+   "for": "Japanese, rounded",
+   "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/mplusrounded1c/MPLUSRounded1c-Regular.ttf",
+   "file": "MPLUSRounded1c.ttf",
+   "bytes": 3389564,
+   "license": "Open Font License"
+  },
+  {
+   "name": "Noto Sans",
+   "for": "Latin, Greek, Cyrillic",
+   "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/notosans/NotoSans%5Bwdth,wght%5D.ttf",
+   "file": "NotoSans.ttf",
+   "bytes": 2049096,
+   "license": "Open Font License"
+  },
+  {
+   "name": "Noto Sans Devanagari",
+   "for": "Hindi, Marathi, Nepali",
+   "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/notosansdevanagari/NotoSansDevanagari%5Bwdth,wght%5D.ttf",
+   "file": "NotoSansDevanagari.ttf",
+   "bytes": 641944,
+   "license": "Open Font License"
+  },
+  {
+   "name": "Noto Sans Arabic",
+   "for": "Arabic",
+   "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/notosansarabic/NotoSansArabic%5Bwdth,wght%5D.ttf",
+   "file": "NotoSansArabic.ttf",
+   "bytes": 844676,
+   "license": "Open Font License"
+  },
+  {
+   "name": "Noto Sans Thai",
+   "for": "Thai",
+   "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/notosansthai/NotoSansThai%5Bwdth,wght%5D.ttf",
+   "file": "NotoSansThai.ttf",
+   "bytes": 218652,
+   "license": "Open Font License"
+  },
+  {
+   "name": "Roboto",
+   "for": "Latin",
+   "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/roboto/Roboto%5Bwdth,wght%5D.ttf",
+   "file": "Roboto.ttf",
+   "bytes": 488584,
+   "license": "Open Font License"
+  },
+  {
+   "name": "Open Sans",
+   "for": "Latin",
+   "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/opensans/OpenSans%5Bwdth,wght%5D.ttf",
+   "file": "OpenSans.ttf",
+   "bytes": 532636,
+   "license": "Open Font License"
+  },
+  {
+   "name": "Inter",
+   "for": "Latin, very readable",
+   "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/inter/Inter%5Bopsz,wght%5D.ttf",
+   "file": "Inter.ttf",
+   "bytes": 876576,
+   "license": "Open Font License"
+  },
+  {
+   "name": "Lato",
+   "for": "Latin",
+   "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/lato/Lato-Regular.ttf",
+   "file": "Lato.ttf",
+   "bytes": 656568,
+   "license": "Open Font License"
+  },
+  {
+   "name": "Atkinson Hyperlegible",
+   "for": "Latin, easy to read",
+   "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/atkinsonhyperlegible/AtkinsonHyperlegible-Regular.ttf",
+   "file": "AtkinsonHyperlegible.ttf",
+   "bytes": 54348,
+   "license": "Open Font License"
+  },
+  {
+   "name": "Lexend",
+   "for": "Latin, reading aid",
+   "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/lexend/Lexend%5Bwght%5D.ttf",
+   "file": "Lexend.ttf",
+   "bytes": 175756,
+   "license": "Open Font License"
+  }
+ ]
+}
