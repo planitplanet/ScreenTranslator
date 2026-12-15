@@ -6,7 +6,9 @@ import android.content.ComponentName
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -20,6 +22,8 @@ import android.text.TextWatcher
 import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
@@ -99,12 +103,48 @@ class MainActivity : ComponentActivity() {
 
     private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
 
+    private val isDark get() = Ui.dark(this)
+    private fun rounded(fill: Int, stroke: Int?, r: Int = 8) = GradientDrawable().apply {
+        setColor(fill); cornerRadius = dp(r).toFloat()
+        if (stroke != null) setStroke(dp(1), stroke)
+    }
+    private val strokeCol get() = if (isDark) 0xFF3A3F4B.toInt() else 0xFFC4C8D0.toInt()
+    private fun fieldBg() = rounded(if (isDark) 0xFF1F232B.toInt() else 0xFFFFFFFF.toInt(), strokeCol)
+    private fun btnBg() = rounded(if (isDark) 0xFF252932.toInt() else 0xFFE6E9EF.toInt(), strokeCol)
+
+    private fun card() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = rounded(if (isDark) 0xFF171A21.toInt() else 0xFFF1F3F7.toInt(), null, 14)
+        setPadding(dp(12), dp(10), dp(12), dp(12))
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) }
+    }
+
+    /** Outlined rounded box around a spinner, with our own ▾ (the stock arrow comes with the stock look). */
+    private fun field(sp: Spinner) = FrameLayout(this).apply {
+        background = fieldBg()
+        sp.background = null
+        addView(sp, FrameLayout.LayoutParams(-1, dp(36)))
+        addView(TextView(this@MainActivity).apply {
+            text = "▾"; textSize = 14f; setTextColor(Ui.muted(this@MainActivity))
+        }, FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.CENTER_VERTICAL).apply { marginEnd = dp(10) })
+    }
+
+    private fun adapt(items: List<String>) = object : ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, items) {
+        init { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
+            (super.getView(position, convertView, parent) as TextView).apply {
+                textSize = 14f
+                setTextColor(Ui.fg(this@MainActivity))
+                setPadding(dp(10), 0, dp(26), 0)
+            }
+    }
+
     private fun heading(t: String) = TextView(this).apply {
         text = t
         textSize = 12f
         setTextColor(Ui.accent(this@MainActivity))
         setTypeface(typeface, Typeface.BOLD)
-        setPadding(0, dp(14), 0, dp(4))
+        setPadding(0, 0, 0, dp(6))
     }
 
     private fun body(t: String, size: Float = 14f, muted: Boolean = false) = TextView(this).apply {
@@ -115,8 +155,13 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Small button (about 36dp tall instead of the 48dp default). */
-    private fun small(t: String, onClick: () -> Unit) = Button(this).apply {
+    private fun small(t: String, onClick: () -> Unit) = object : Button(this) {
+        override fun setEnabled(enabled: Boolean) { super.setEnabled(enabled); alpha = if (enabled) 1f else 0.4f }
+    }.apply {
         text = t
+        background = btnBg()
+        stateListAnimator = null
+        setTextColor(Ui.fg(this@MainActivity))
         textSize = 13f
         isAllCaps = false
         minHeight = 0; minimumHeight = 0; minWidth = 0; minimumWidth = 0
@@ -137,6 +182,11 @@ class MainActivity : ComponentActivity() {
         text = t
         textSize = 15f
         setTextColor(Ui.fg(this@MainActivity))
+        thumbTintList = ColorStateList.valueOf(0xFFFFFFFF.toInt())
+        trackTintList = ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+            intArrayOf(0xFF4F8CFF.toInt(), 0xFF6B7280.toInt())
+        )
         isChecked = p.getBoolean(key, def)
         setPadding(0, dp(4), 0, dp(2))
         setOnCheckedChangeListener { _, on -> p.edit().putBoolean(key, on).apply(); after(on) }
@@ -150,15 +200,21 @@ class MainActivity : ComponentActivity() {
         minHeight = 0; minimumHeight = 0; minWidth = 0; minimumWidth = 0
         setPadding(0, 0, 0, 0)
         layoutParams = LinearLayout.LayoutParams(dp(40), dp(36)).apply { marginStart = dp(4) }
-        fun paint() { alpha = if (p.getBoolean(key, false)) 1f else 0.45f }
+        stateListAnimator = null
+        fun paint() {
+            val on = p.getBoolean(key, false)
+            background = if (on) rounded(0xFF4F8CFF.toInt(), 0xFF4F8CFF.toInt()) else btnBg()
+            setTextColor(if (on) 0xFFFFFFFF.toInt() else Ui.fg(this@MainActivity))
+        }
         paint()
         setOnClickListener { p.edit().putBoolean(key, !p.getBoolean(key, false)).apply(); paint(); updatePreview() }
     }
 
     /** Type a number or pick one from the ▾ list. [toShown]/[fromShown] convert to what is stored. */
     private fun combo(key: String, def: Int, opts: List<Int>, lo: Int, hi: Int, toShown: (Int) -> Int, fromShown: (Int) -> Int): LinearLayout {
-        val box = row()
+        val box = row().apply { background = fieldBg(); setPadding(dp(4), 0, dp(2), 0) }
         val edit = EditText(this).apply {
+            background = null
             inputType = InputType.TYPE_CLASS_NUMBER
             textSize = 14f
             setSingleLine()
@@ -206,11 +262,12 @@ class MainActivity : ComponentActivity() {
         col.addView(body("Translates what's on screen, on top of it. All on your phone.", 12f, true))
 
         // ---- translate
-        col.addView(heading("TRANSLATE"))
+        val c1 = card(); col.addView(c1)
+        c1.addView(heading("TRANSLATE"))
         val into = row()
         into.addView(body("Translate into", 13f, true).apply { layoutParams = LinearLayout.LayoutParams(dp(100), -2) })
-        into.addView(Spinner(this).apply {
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, tags.map { label(it) })
+        into.addView(field(Spinner(this).apply {
+            adapter = adapt(tags.map { label(it) })
             val saved = p.getString(Prefs.TARGET, null) ?: "en"
             setSelection(tags.indexOf(saved).coerceAtLeast(0))
             if (p.getString(Prefs.TARGET, null) == null) p.edit().putString(Prefs.TARGET, "en").apply()
@@ -220,30 +277,31 @@ class MainActivity : ComponentActivity() {
                 }
                 override fun onNothingSelected(a: AdapterView<*>?) {}
             }
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        col.addView(into)
-        col.addView(body("The language on screen is detected automatically.", 11f, true))
+        }), LinearLayout.LayoutParams(0, dp(36), 1f))
+        c1.addView(into)
+        c1.addView(body("The language on screen is detected automatically.", 11f, true))
 
-        col.addView(switchRow("Live translation", Prefs.LIVE, true))
-        col.addView(body("Off: translate only when you tap Translate in the notification.", 11f, true))
+        c1.addView(switchRow("Live translation", Prefs.LIVE, true))
+        c1.addView(body("Off: translate only when you tap Translate in the notification.", 11f, true))
 
         val packRow = row()
         packRow.addView(body("Select pack", 13f, true).apply { layoutParams = LinearLayout.LayoutParams(dp(100), -2) })
         packSpinner = Spinner(this)
-        packRow.addView(packSpinner, LinearLayout.LayoutParams(0, -2, 1f))
-        col.addView(packRow)
+        packRow.addView(field(packSpinner), LinearLayout.LayoutParams(0, dp(36), 1f))
+        c1.addView(packRow)
         setupPackSpinner()
-        col.addView(small("Language packs…") {
+        c1.addView(small("Language packs…") {
             startActivity(Intent(this, LanguagesActivity::class.java))
         }.apply { layoutParams = LinearLayout.LayoutParams(-1, dp(36)).apply { topMargin = dp(4) } })
 
         // ---- look
-        col.addView(heading("LOOK"))
+        val c2 = card(); col.addView(c2)
+        c2.addView(heading("LOOK"))
         preview = TextView(this).apply {
             gravity = Gravity.CENTER
             setPadding(dp(8), dp(6), dp(8), dp(6))
         }
-        col.addView(LinearLayout(this).apply {
+        c2.addView(LinearLayout(this).apply {
             gravity = Gravity.CENTER
             setBackgroundColor(0xFFF1F1F1.toInt()) // stands in for the page being translated
             setPadding(dp(12), dp(14), dp(12), dp(14))
@@ -253,11 +311,8 @@ class MainActivity : ComponentActivity() {
         // presets
         val presets = Prefs.presets(this)
         val presetRow = row()
-        presetRow.addView(weighted(Spinner(this).apply {
-            adapter = ArrayAdapter(
-                this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
-                listOf("Preset…") + presets.map { it.getString("name") }
-            )
+        presetRow.addView(weighted(field(Spinner(this).apply {
+            adapter = adapt(listOf("Preset…") + presets.map { it.getString("name") })
             onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
                 override fun onItemSelected(a: AdapterView<*>?, v: View?, pos: Int, id: Long) {
                     if (pos == 0) return
@@ -266,10 +321,10 @@ class MainActivity : ComponentActivity() {
                 }
                 override fun onNothingSelected(a: AdapterView<*>?) {}
             }
-        }))
+        })))
         presetRow.addView(small("Save") { askPresetName() })
         presetRow.addView(small("Delete") { askDeletePreset() }.apply { (layoutParams as LinearLayout.LayoutParams).marginStart = dp(4) })
-        col.addView(presetRow)
+        c2.addView(presetRow)
 
         // font
         fontSpinner = Spinner(this)
@@ -283,10 +338,10 @@ class MainActivity : ComponentActivity() {
             }
         }.apply { (layoutParams as LinearLayout.LayoutParams).marginStart = dp(4) }
         val fontRow = row()
-        fontRow.addView(weighted(fontSpinner))
+        fontRow.addView(weighted(field(fontSpinner)))
         fontRow.addView(small("Import") { fontPicker.launch(arrayOf("*/*")) })
         fontRow.addView(deleteFontBtn)
-        col.addView(fontRow)
+        c2.addView(fontRow)
         setupFontSpinner()
 
         // size, bold, italic: one line
@@ -295,7 +350,7 @@ class MainActivity : ComponentActivity() {
         textRow.addView(combo(Prefs.SIZE_PCT, 100, listOf(50, 75, 100, 125, 150, 200), 30, 300, { it }, { it }))
         textRow.addView(toggle("B", Prefs.BOLD, Typeface.BOLD))
         textRow.addView(toggle("I", Prefs.ITALIC, Typeface.ITALIC))
-        col.addView(textRow)
+        c2.addView(textRow)
 
         // colours side by side
         val colourRow = row()
@@ -311,20 +366,21 @@ class MainActivity : ComponentActivity() {
         }
         colourRow.addView(weighted(textColorBtn))
         colourRow.addView(weighted(hlColorBtn))
-        col.addView(colourRow)
+        c2.addView(colourRow)
 
         val opRow = row()
         opRow.addView(body("Highlight opacity", 13f, true))
         opRow.addView(combo(Prefs.HL_ALPHA, 230, listOf(0, 25, 50, 75, 90, 100), 0, 100,
             { it * 100 / 255 }, { it * 255 / 100 }))
-        col.addView(opRow)
+        c2.addView(opRow)
 
         // ---- app
-        col.addView(heading("APP"))
+        val c3 = card(); col.addView(c3)
+        c3.addView(heading("APP"))
         val themeRow = row()
         themeRow.addView(body("Theme", 13f, true).apply { layoutParams = LinearLayout.LayoutParams(dp(100), -2) })
-        themeRow.addView(Spinner(this).apply {
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, listOf("Follow system", "Light", "Dark"))
+        themeRow.addView(field(Spinner(this).apply {
+            adapter = adapt(listOf("Follow system", "Light", "Dark"))
             setSelection(p.getInt(Prefs.THEME, 0))
             onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
                 override fun onItemSelected(a: AdapterView<*>?, v: View?, pos: Int, id: Long) {
@@ -335,9 +391,9 @@ class MainActivity : ComponentActivity() {
                 }
                 override fun onNothingSelected(a: AdapterView<*>?) {}
             }
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        col.addView(themeRow)
-        col.addView(switchRow("Update automatically", Prefs.AUTO_UPDATE, true) { on ->
+        }), LinearLayout.LayoutParams(0, dp(36), 1f))
+        c3.addView(themeRow)
+        c3.addView(switchRow("Update automatically", Prefs.AUTO_UPDATE, true) { on ->
             if (on && Updater.enabled) ensureInstallPermission()
         })
         val verRow = row()
@@ -347,7 +403,7 @@ class MainActivity : ComponentActivity() {
         )
         verRow.addView(updateStatus, LinearLayout.LayoutParams(0, -2, 1f))
         verRow.addView(small("Check for updates") { checkUpdates() })
-        col.addView(verRow)
+        c3.addView(verRow)
 
         setContentView(ScrollView(this).apply {
             setBackgroundColor(Ui.bg(this@MainActivity))
@@ -416,7 +472,7 @@ class MainActivity : ComponentActivity() {
         val active = Prefs.activePacks(this)
         val names = if (packChoices.isEmpty()) listOf("None downloaded") else packChoices.map { packLabel(it) }
         packSpinner.onItemSelectedListener = null
-        packSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, names)
+        packSpinner.adapter = adapt(names)
         packSpinner.setSelection(packChoices.indexOfFirst { it in active }.coerceAtLeast(0))
         packSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(a: AdapterView<*>?, v: View?, pos: Int, id: Long) {
@@ -433,7 +489,7 @@ class MainActivity : ComponentActivity() {
         val fonts = Prefs.fonts(this)
         val names = listOf("Phone default") + fonts.map { it.nameWithoutExtension }
         fontSpinner.onItemSelectedListener = null
-        fontSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, names)
+        fontSpinner.adapter = adapt(names)
         val cur = p.getString(Prefs.FONT, "") ?: ""
         fontSpinner.setSelection(fonts.indexOfFirst { it.name == cur }.let { if (it >= 0) it + 1 else 0 })
         deleteFontBtn.isEnabled = cur.isNotEmpty() && fonts.any { it.name == cur }
