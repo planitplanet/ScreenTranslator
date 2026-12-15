@@ -410,11 +410,8 @@ class MainActivity : ComponentActivity() {
         textRow.addView(toggle("I", Prefs.ITALIC, Typeface.ITALIC))
         c2.addView(textRow)
 
-        c2.addView(switchRow("Standard text layout", Prefs.FORCE_STD, true))
-        c2.addView(body("Lays the translation out in the normal reading direction of the language you translate into, as whole words, even when the original is vertical.", 11f, true))
-
-        c2.addView(switchRow("Vertical for Chinese and Japanese", Prefs.VERT, false))
-        c2.addView(body("When you translate into Chinese or Japanese, write it top to bottom in columns from the right. Every other language keeps its own normal direction.", 11f, true))
+        c2.addView(switchRow("Force formatting", Prefs.FORCE_STD, true))
+        c2.addView(body("On: keeps words whole and lays the translation out the normal way for the language you translate into (vertical for Chinese and Japanese), and fits it in the box if it can't. Off: just fits the translation into the original's box.", 11f, true))
 
         // colours side by side
         val colourRow = row()

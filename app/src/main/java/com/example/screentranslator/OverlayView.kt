@@ -65,7 +65,7 @@ class OverlayView(ctx: Context) : View(ctx) {
             val r = RectF(b.rect.left * sx, b.rect.top * sy, b.rect.right * sx, b.rect.bottom * sy)
             r.inset(-2f * d, -1f * d)
             // Tall narrow box = vertical writing. In standard layout the translation goes horizontal, as whole words.
-            if (style.vertical && b.text.isNotEmpty()) return@map placeVertical(b.text, r, b.bg)
+            if (style.vertical && b.text.isNotEmpty()) placeVertical(b.text, r, b.bg)?.let { return@map it }
             val vertical = style.standard && b.text.isNotEmpty() && r.height() > 1.6f * r.width()
             val (layout, rect) = if (vertical) placeWide(b.text, r, style.textColor) else place(b.text, r, style.textColor)
             Item(RectF(r), rect, layout, b.bg, style.highlight)
@@ -84,7 +84,7 @@ class OverlayView(ctx: Context) : View(ctx) {
         while (size > floor) {
             tp.textSize = size
             val l = build(text, tp, w, Int.MAX_VALUE)
-            if (l.height <= r.height()) { fitted = l; break }
+            if (l.height <= r.height() && wordsFit(text, tp, w)) { fitted = l; break }
             size -= d
         }
         var layout = fitted ?: run {
@@ -101,12 +101,12 @@ class OverlayView(ctx: Context) : View(ctx) {
     }
 
     /** Vertical writing (Chinese / Japanese): characters top to bottom, columns right to left. */
-    private fun placeVertical(text: String, r: RectF, cover: Int): Item {
+    private fun placeVertical(text: String, r: RectF, cover: Int): Item? {
         val sw = resources.displayMetrics.widthPixels.toFloat()
         val sh = resources.displayMetrics.heightPixels.toFloat()
         val glyphs = ArrayList<String>()
         text.codePoints().forEach { if (!Character.isWhitespace(it)) glyphs += String(Character.toChars(it)) }
-        if (glyphs.isEmpty()) return Item(RectF(r), RectF(r), null, cover, style.highlight)
+        if (glyphs.isEmpty()) return null
         var cell = min(style.maxSizePx, 18 * d) * 1.1f
         val floorCell = min(9 * d, style.maxSizePx) * 1.1f
         val maxH = min(sh * 0.6f, max(r.height(), 8 * cell))
@@ -119,6 +119,7 @@ class OverlayView(ctx: Context) : View(ctx) {
             if (cols * cell <= maxW || cell <= floorCell) break
             cell = max(floorCell, cell - d)
         }
+        if (cols * cell > maxW + 0.5f) return null // won't fit even at the smallest size: fall back to fitting the box
         rows = min(rows, glyphs.size)
         val bw = cols * cell + 4 * d
         val bh = rows * cell + 2 * d
@@ -140,7 +141,7 @@ class OverlayView(ctx: Context) : View(ctx) {
         while (true) {
             tp.textSize = size
             layout = build(text, tp, w, Int.MAX_VALUE)
-            if (layout.height <= allowed || size <= floor) break
+            if ((layout.height <= allowed && wordsFit(text, tp, w)) || size <= floor) break
             size = max(floor, size - d)
         }
         val bw = layout.width + 4 * d
@@ -150,12 +151,18 @@ class OverlayView(ctx: Context) : View(ctx) {
         return layout to RectF(left, top, left + bw, top + bh)
     }
 
+    /** With forced formatting, no word may be broken across lines. */
+    private fun wordsFit(text: String, tp: TextPaint, w: Int): Boolean =
+        !style.standard || text.split(Regex("\\s+")).all { tp.measureText(it) <= w }
+
     private fun build(text: String, tp: TextPaint, w: Int, maxLines: Int): StaticLayout =
         StaticLayout.Builder.obtain(text, 0, text.length, tp, w)
             .setTextDirection(
                 if (!style.standard) android.text.TextDirectionHeuristics.FIRSTSTRONG_LTR
                 else if (style.rtl) android.text.TextDirectionHeuristics.RTL else android.text.TextDirectionHeuristics.LTR
             )
+            .setBreakStrategy(android.text.Layout.BREAK_STRATEGY_HIGH_QUALITY)
+            .setHyphenationFrequency(android.text.Layout.HYPHENATION_FREQUENCY_NONE)
             .setMaxLines(maxLines)
             .setEllipsize(TextUtils.TruncateAt.END)
             .build()

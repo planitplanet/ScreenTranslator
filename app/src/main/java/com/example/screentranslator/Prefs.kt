@@ -21,8 +21,7 @@ object Prefs {
     const val FONT = "font"            // file name in the fonts folder, "" = phone default
     const val BOLD = "bold"
     const val ITALIC = "italic"
-    const val VERT = "vertical_cjk"    // Chinese / Japanese targets: columns top to bottom, right to left
-    const val FORCE_STD = "force_std"  // lay the translation out in the target language's normal reading direction, as whole words
+    const val FORCE_STD = "force_std"  // "Force formatting": whole words, the target language's normal layout, else fit the box
     const val SIZE_PT = "size_pt"      // largest text size in points (like a Google Doc); text still shrinks to fit its box
     const val DEFAULT_PT = 12
     const val PRESETS = "presets"
@@ -73,7 +72,7 @@ object Prefs {
         return Style(p.getInt(TEXT_COLOR, DEFAULT_TEXT), hl, typeface(c), android.util.TypedValue.applyDimension(
             android.util.TypedValue.COMPLEX_UNIT_PT, p.getInt(SIZE_PT, DEFAULT_PT).toFloat(), c.resources.displayMetrics),
             p.getBoolean(FORCE_STD, true), (p.getString(TARGET, "en") ?: "en") in setOf("ar", "he", "fa", "ur"),
-            p.getBoolean(VERT, false) && (p.getString(TARGET, "en") ?: "en") in setOf("ja", "zh"))
+            p.getBoolean(FORCE_STD, true) && (p.getString(TARGET, "en") ?: "en") in setOf("ja", "zh"))
     }
 
     // ---- presets (text colour, size, font, bold/italic, highlight)
