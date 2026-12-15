@@ -66,7 +66,6 @@ class MainActivity : ComponentActivity() {
     private lateinit var deleteFontBtn: Button
     private lateinit var packSpinner: Spinner
     private var promptsShown = false
-    private lateinit var accStatus: TextView
     private var packChoices = emptyList<String>()
 
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
@@ -348,7 +347,7 @@ class MainActivity : ComponentActivity() {
         packRow.addView(field(packSpinner), LinearLayout.LayoutParams(0, dp(36), 1f))
         c1.addView(packRow)
         setupPackSpinner()
-        c1.addView(small("Language packs…") {
+        c1.addView(small("Find more languages…") {
             startActivity(Intent(this, LanguagesActivity::class.java))
         }.apply { layoutParams = LinearLayout.LayoutParams(-1, dp(36)).apply { topMargin = dp(4) } })
 
@@ -399,7 +398,7 @@ class MainActivity : ComponentActivity() {
         fontRow.addView(small("Import") { fontPicker.launch(arrayOf("*/*")) })
         fontRow.addView(deleteFontBtn)
         c2.addView(fontRow)
-        c2.addView(small("Browse fonts…") { startActivity(Intent(this, FontsActivity::class.java)) }
+        c2.addView(small("Find more fonts…") { startActivity(Intent(this, FontsActivity::class.java)) }
             .apply { layoutParams = LinearLayout.LayoutParams(-1, dp(36)).apply { topMargin = dp(4) } })
         setupFontSpinner()
 
@@ -483,11 +482,10 @@ class MainActivity : ComponentActivity() {
         c3.addView(switchRow("Update automatically", Prefs.AUTO_UPDATE, true) { on ->
             if (on && Updater.enabled) ensureInstallPermission()
         })
-        val accRow = row()
-        accStatus = body(accessibilityText(), 14f)
-        accRow.addView(accStatus, LinearLayout.LayoutParams(0, -2, 1f))
-        accRow.addView(small("Open settings") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
-        c3.addView(accRow)
+        c3.addView(body("Accessibility lets the app read the screen and draw the translation on top. Turn on Screen Translator in Accessibility settings.", 11f, true)
+            .apply { setPadding(0, dp(6), 0, dp(4)) })
+        c3.addView(small("Open settings") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+            .apply { layoutParams = LinearLayout.LayoutParams(-1, dp(36)) })
         val verRow = row()
         updateStatus = body(
             "Version ${BuildConfig.VERSION_NAME}" + if (Updater.enabled) "" else " · updates work in the GitHub build",
@@ -522,7 +520,6 @@ class MainActivity : ComponentActivity() {
             promptsShown = true
             askNotifications()
         }
-        if (::accStatus.isInitialized) accStatus.text = accessibilityText()
         if (::fontSpinner.isInitialized) setupFontSpinner() // fonts may have been added in Browse fonts
     }
 
@@ -536,8 +533,6 @@ class MainActivity : ComponentActivity() {
             null, "Allow", { notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS) }, "Not now"
         ).show()
     }
-
-    private fun accessibilityText() = if (isServiceEnabled()) "Accessibility: on" else "Accessibility: off (needed)"
 
     /** True if our accessibility service is on. Checks both Android's service list and the raw setting. */
     private fun isServiceEnabled(): Boolean {
