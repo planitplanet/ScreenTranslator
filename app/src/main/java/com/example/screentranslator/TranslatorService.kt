@@ -164,15 +164,7 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
                 return
             }
         }
-        // The page changed under the old translations: drop them now instead of leaving them floating.
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
-            event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED
-        ) {
-            if (overlay?.hasContent == true) {
-                AppLog.i("overlay", "cleared by event ${AccessibilityEvent.eventTypeToString(event.eventType)} from ${event.packageName}")
-                clearOverlay()
-            }
-        }
+        // The translation stays where it is until a new one replaces it, or a scan finds nothing to translate.
         if (mode == 0) onChange() // repeating mode has its own timer; per-screenshot waits for the button
     }
 

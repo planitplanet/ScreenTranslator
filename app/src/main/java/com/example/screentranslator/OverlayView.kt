@@ -71,8 +71,9 @@ class OverlayView(ctx: Context) : View(ctx) {
     private fun place(text: String, r: RectF, fg: Int): Pair<StaticLayout, RectF> {
         val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = fg; typeface = this@OverlayView.style.typeface }
         val w = max(1, (r.width() - 4 * d).toInt())
-        val floor = 9 * d
-        var size = min(r.height(), 28 * d)
+        val maxPx = style.maxSizePx
+        val floor = min(9 * d, maxPx)
+        var size = min(r.height(), maxPx)
         var fitted: StaticLayout? = null
         while (size > floor) {
             tp.textSize = size
@@ -89,12 +90,6 @@ class OverlayView(ctx: Context) : View(ctx) {
                 build(text, tp, w, max(1, (r.height() / perLine).toInt()))
             }
         }
-        val scale = style.sizeScale
-        if (scale != 1f) {
-            tp.textSize = size * scale
-            layout = build(text, tp, w, Int.MAX_VALUE)
-        }
-        // Bigger text may need a taller box: grow it around the original centre.
         val h = max(r.height(), layout.height + 2 * d)
         return layout to RectF(r.left, r.centerY() - h / 2, r.right, r.centerY() + h / 2)
     }

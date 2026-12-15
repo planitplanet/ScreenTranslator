@@ -248,7 +248,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Type a number or pick one from the ▾ list. [toShown]/[fromShown] convert to what is stored. */
-    private fun combo(key: String, def: Int, opts: List<Int>, lo: Int, hi: Int, toShown: (Int) -> Int, fromShown: (Int) -> Int): LinearLayout {
+    private fun combo(key: String, def: Int, opts: List<Int>, lo: Int, hi: Int, toShown: (Int) -> Int, fromShown: (Int) -> Int, unit: String = "%"): LinearLayout {
         val box = row().apply { background = fieldBg(); setPadding(dp(4), 0, dp(2), 0) }
         val edit = EditText(this).apply {
             background = null
@@ -270,7 +270,7 @@ class MainActivity : ComponentActivity() {
             }
         })
         box.addView(edit)
-        box.addView(body("%", 13f, true))
+        box.addView(body(unit, 13f, true))
         box.addView(TextView(this).apply {
             text = "▾"
             textSize = 16f
@@ -278,8 +278,8 @@ class MainActivity : ComponentActivity() {
             setPadding(dp(10), dp(6), dp(10), dp(6))
             setOnClickListener { v ->
                 PopupMenu(this@MainActivity, v).apply {
-                    opts.forEach { menu.add("$it%") }
-                    setOnMenuItemClickListener { m -> edit.setText(m.title.toString().trimEnd('%')); true }
+                    opts.forEach { menu.add("$it$unit") }
+                    setOnMenuItemClickListener { m -> edit.setText(m.title.toString().filter { it.isDigit() }); true }
                 }.show()
             }
         })
@@ -402,8 +402,8 @@ class MainActivity : ComponentActivity() {
 
         // size, bold, italic: one line
         val textRow = row()
-        textRow.addView(body("Size", 13f, true))
-        textRow.addView(combo(Prefs.SIZE_PCT, 100, listOf(50, 75, 100, 125, 150, 200), 30, 300, { it }, { it }))
+        textRow.addView(body("Max size", 13f, true))
+        textRow.addView(combo(Prefs.SIZE_PT, Prefs.DEFAULT_PT, listOf(6, 8, 9, 10, 11, 12, 14, 18, 24, 36, 48), 4, 96, { it }, { it }, "pt"))
         textRow.addView(toggle("B", Prefs.BOLD, Typeface.BOLD))
         textRow.addView(toggle("I", Prefs.ITALIC, Typeface.ITALIC))
         c2.addView(textRow)
@@ -437,7 +437,7 @@ class MainActivity : ComponentActivity() {
         val stops = Prefs.motionStops(hz)
         val motionLabel = body("", 14f)
         fun showMotion(v: Int) {
-            motionLabel.text = if (v == 0) "Hide while moving" else "Keep up while moving: $v fps"
+            motionLabel.text = if (v == 0) "Stay put while moving" else "Keep up while moving: $v fps"
         }
         val cur = p.getInt(Prefs.MOTION_FPS, 10)
         showMotion(cur)
@@ -456,7 +456,7 @@ class MainActivity : ComponentActivity() {
                 override fun onStopTrackingTouch(s: SeekBar?) {}
             })
         })
-        c4.addView(body("0 hides the translation while you scroll. 1 to 30 slides it along with the page that many times a second, in step with your ${hz} Hz screen. Apps that don't report scrolling hide it instead.", 11f, true))
+        c4.addView(body("0 keeps the translation where it is while you scroll. 1 to 30 slides it along with the page that many times a second, in step with your ${hz} Hz screen. Either way it stays put until a new translation replaces it, or there's nothing left to translate.", 11f, true))
 
         // ---- app
         val c3 = card(); col.addView(c3)
@@ -607,7 +607,7 @@ class MainActivity : ComponentActivity() {
         preview.text = if ("zh" in Prefs.activePacks(this) && "ja" !in Prefs.activePacks(this)) SAMPLE_ZH else SAMPLE_JA
         preview.setTextColor(st.textColor)
         preview.typeface = st.typeface
-        preview.textSize = 18f * st.sizeScale
+        preview.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PT, p.getInt(Prefs.SIZE_PT, Prefs.DEFAULT_PT).toFloat())
         preview.setBackgroundColor(st.highlight ?: 0x00000000)
         fun dotted(label: String, c: Int) = SpannableString("● $label").apply {
             setSpan(ForegroundColorSpan(c or 0xFF000000.toInt()), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)

@@ -8,7 +8,7 @@ import org.json.JSONObject
 import java.io.File
 
 /** How translated text is drawn. [highlight] is a colour block behind the text (null = off). */
-data class Style(val textColor: Int, val highlight: Int?, val typeface: Typeface, val sizeScale: Float)
+data class Style(val textColor: Int, val highlight: Int?, val typeface: Typeface, val maxSizePx: Float)
 
 object Prefs {
     const val TARGET = "target"
@@ -20,7 +20,8 @@ object Prefs {
     const val FONT = "font"            // file name in the fonts folder, "" = phone default
     const val BOLD = "bold"
     const val ITALIC = "italic"
-    const val SIZE_PCT = "size_pct"
+    const val SIZE_PT = "size_pt"      // largest text size in points (like a Google Doc); text still shrinks to fit its box
+    const val DEFAULT_PT = 12
     const val PRESETS = "presets"
     const val ENABLED = "enabled"              // master switch; swiping the notification away turns it off
     const val ACTIVE_PACKS = "active_packs"    // comma-separated source languages, e.g. "ja,zh"
@@ -66,7 +67,8 @@ object Prefs {
         val hl = if (p.getBoolean(HL_ON, true)) {
             (p.getInt(HL_COLOR, DEFAULT_HL) and 0xFFFFFF) or (p.getInt(HL_ALPHA, 230) shl 24)
         } else null
-        return Style(p.getInt(TEXT_COLOR, DEFAULT_TEXT), hl, typeface(c), p.getInt(SIZE_PCT, 100) / 100f)
+        return Style(p.getInt(TEXT_COLOR, DEFAULT_TEXT), hl, typeface(c), android.util.TypedValue.applyDimension(
+            android.util.TypedValue.COMPLEX_UNIT_PT, p.getInt(SIZE_PT, DEFAULT_PT).toFloat(), c.resources.displayMetrics))
     }
 
     // ---- presets (text colour, size, font, bold/italic, highlight)
@@ -87,7 +89,7 @@ object Prefs {
         val o = JSONObject()
             .put("name", name)
             .put("text", p.getInt(TEXT_COLOR, DEFAULT_TEXT))
-            .put("size", p.getInt(SIZE_PCT, 100))
+            .put("sizePt", p.getInt(SIZE_PT, DEFAULT_PT))
             .put("font", p.getString(FONT, "") ?: "")
             .put("bold", p.getBoolean(BOLD, false))
             .put("italic", p.getBoolean(ITALIC, false))
@@ -101,7 +103,7 @@ object Prefs {
     fun applyPreset(c: Context, o: JSONObject) {
         sp(c).edit()
             .putInt(TEXT_COLOR, o.optInt("text", DEFAULT_TEXT))
-            .putInt(SIZE_PCT, o.optInt("size", 100))
+            .putInt(SIZE_PT, o.optInt("sizePt", o.optInt("size", 100) * DEFAULT_PT / 100)) // old presets were percentages
             .putString(FONT, o.optString("font", ""))
             .putBoolean(BOLD, o.optBoolean("bold", false))
             .putBoolean(ITALIC, o.optBoolean("italic", false))
