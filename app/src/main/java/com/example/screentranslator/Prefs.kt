@@ -29,6 +29,9 @@ object Prefs {
     const val THEME = "theme"          // 0 system, 1 light, 2 dark
     const val FIRST_RUN_DONE = "first_run_done"
     const val AUTO_UPDATE = "auto_update"
+    const val MODE = "mode"                    // 0 on touch, 1 repeating, 2 per screenshot (button)
+    const val BTN_X = "btn_x"
+    const val BTN_Y = "btn_y"
     const val MOTION_FPS = "motion_fps"        // 0 = hide while scrolling, else follow the page at this many updates/second
     /** Bumped when a text-script pack is installed so the service reloads its recognisers. */
     const val SCRIPTS_REV = "scripts_rev"
@@ -129,6 +132,9 @@ object Prefs {
     fun setDownloaded(c: Context, langs: Set<String>) {
         sp(c).edit().putString(DOWNLOADED, langs.sorted().joinToString(",")).apply()
     }
+
+    /** Trigger mode. Older installs migrate from the old Live switch (off = per screenshot). */
+    fun mode(sp: SharedPreferences): Int = sp.getInt(MODE, if (sp.getBoolean(LIVE, true)) 0 else 2)
 
     /** Every rate that fits the screen's refresh evenly (so updates land on real frames), plus 0 = hide. */
     fun motionStops(hz: Int): List<Int> = listOf(0) + (1..30).filter { hz % it == 0 }

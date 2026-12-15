@@ -12,6 +12,9 @@ import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.drawable.GradientDrawable
+import android.view.MotionEvent
+import android.widget.TextView
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.os.Handler
@@ -56,6 +59,7 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
     companion object {
         private const val CHANGE_THRESHOLD = 3f
         private const val SETTLE_MS = 250L
+        private const val REPEAT_MS = 500L
         @Volatile var running = false
         private const val CHANNEL = "controls_low"
         private const val A_TRANSLATE = "com.example.screentranslator.TRANSLATE"
@@ -75,7 +79,10 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
     private var screenW = 0
     private var screenH = 0
 
-    private var live = true
+    private var mode = 0          // 0 on touch, 1 repeating, 2 per screenshot (button)
+    private var repeatJob: Job? = null
+    private var button: TextView? = null
+    private var lastMask: BooleanArray? = null
     private var enabled = true
     private var liveBusy = false
     private var dirty = false
@@ -116,7 +123,7 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
         wm = getSystemService(WindowManager::class.java)
         prefs = Prefs.sp(this)
         pipeline = TranslationPipeline(prefs.getString(Prefs.TARGET, "en") ?: "en") { toast(it) }
-        live = prefs.getBoolean(Prefs.LIVE, true)
+        mode = Prefs.mode(prefs)
         enabled = prefs.getBoolean(Prefs.ENABLED, true)
         readScreenSize()
         motionFps = prefs.getInt(Prefs.MOTION_FPS, 10)
@@ -126,7 +133,7 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
         reloadPacks()
         prefs.registerOnSharedPreferenceChangeListener(this)
         if (enabled) postNotification()
-        if (enabled && live) onChange()
+        if (enabled) applyMode()
         scope.launch { // periodic self-update check
             delay(30_000)
             while (true) {
@@ -143,7 +150,7 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
         if (!active()) return
         // A finger lifted: the page has probably settled, so check it (cheap if nothing changed).
         if (event.eventType == AccessibilityEvent.TYPE_TOUCH_INTERACTION_END) {
-            onChange()
+            if (mode == 0) onChange()
             return
         }
         if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
@@ -153,7 +160,7 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
             if (motionFps > 0 && overlay?.hasContent == true && (dx != 0 || dy != 0)) {
                 pendX -= dx; pendY -= dy   // content moves opposite to the scroll position
                 queueFrame()
-                onChange()                 // one real re-read once it stops
+                if (mode == 0) onChange()  // one real re-read once it stops
                 return
             }
         }
@@ -166,7 +173,7 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
                 clearOverlay()
             }
         }
-        onChange()
+        if (mode == 0) onChange() // repeating mode has its own timer; per-screenshot waits for the button
     }
 
     override fun onInterrupt() {}
@@ -191,16 +198,16 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
                 onChange()
                 postNotification()
             }
-            Prefs.LIVE -> {
-                live = sp.getBoolean(Prefs.LIVE, true)
+            Prefs.MODE -> {
+                mode = Prefs.mode(sp)
                 postNotification()
-                if (live) onChange() else liveJob?.cancel()
+                applyMode()
             }
             Prefs.ENABLED -> {
                 enabled = sp.getBoolean(Prefs.ENABLED, true)
                 if (enabled) {
                     postNotification()
-                    onChange()
+                    applyMode()
                 } else {
                     stopTranslating()
                 }
@@ -211,6 +218,7 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
                 postNotification()
             }
             Prefs.CUR_LOOK, Prefs.DOWNLOADED -> postNotification()
+            Prefs.BTN_X, Prefs.BTN_Y, Prefs.LIVE -> {}
             Prefs.MOTION_FPS -> motionFps = sp.getInt(Prefs.MOTION_FPS, 10)
             Prefs.AUTO_UPDATE, Prefs.THEME, Prefs.FIRST_RUN_DONE, Prefs.PRESETS -> {}
             else -> overlay?.setStyle(Prefs.style(this)) // a look setting changed
@@ -220,6 +228,7 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
     override fun onDestroy() {
         if (::prefs.isInitialized) prefs.unregisterOnSharedPreferenceChangeListener(this)
         running = false
+        removeButton()
         AppLog.i("service", "destroyed")
         scope.cancel()
         runCatching { overlay?.let { wm.removeView(it) } }
@@ -246,6 +255,8 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
 
     private fun stopTranslating() {
         liveJob?.cancel()
+        repeatJob?.cancel()
+        removeButton()
         dirty = false
         clearOverlay()
         runCatching { getSystemService(NotificationManager::class.java).cancel(1) }
@@ -296,9 +307,27 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
 
     // ---------------------------------------------------------------- translate
 
-    /** Live mode: run at most one pass at a time; if the screen kept changing, run once more. */
+    /** Starts what the current mode needs: a repeat timer, the floating button, or nothing until a touch. */
+    private fun applyMode() {
+        liveJob?.cancel()
+        repeatJob?.cancel()
+        if (!enabled || !::wm.isInitialized) { removeButton(); return }
+        if (mode == 2) { if (active()) showButton() else removeButton() } else removeButton()
+        when (mode) {
+            0 -> if (active()) onChange()
+            1 -> repeatJob = scope.launch {
+                while (enabled && mode == 1 && active()) {
+                    onChange()
+                    delay(REPEAT_MS)
+                }
+            }
+        }
+        AppLog.i("mode", "mode=$mode")
+    }
+
+    /** Run at most one pass at a time; if the screen kept changing, run once more. */
     private fun onChange() {
-        if (!live || !enabled) return
+        if (mode == 2 || !enabled) return
         if (liveBusy) {
             dirty = true
             return
@@ -310,7 +339,7 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
                     dirty = false
                     delay(SETTLE_MS)
                     tick()
-                } while (dirty && live && enabled)
+                } while (dirty && mode != 2 && enabled)
             } finally {
                 liveBusy = false
             }
@@ -328,53 +357,126 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
         retries = 0
         val sig = Sig.of(raw)
         val last = lastSig
-        if (last != null && Sig.diff(sig, last) < CHANGE_THRESHOLD) return@withLock
-        cycle(manual = false)
+        // Compare only what isn't under our own bars, so no second screenshot is needed.
+        if (last != null && Sig.diff(sig, last, lastMask) < CHANGE_THRESHOLD) { raw.recycle(); return@withLock }
+        // No overlay on screen: this screenshot is already clean. Otherwise take a clean one.
+        cycle(manual = false, shot = if (overlay?.hasContent == true) null else raw)
     }
 
-    private suspend fun translateNow() = mutex.withLock { cycle(manual = true) }
+    private suspend fun translateNow() = mutex.withLock { cycle(manual = true, shot = null) }
 
-    private suspend fun cycle(manual: Boolean) {
+    /** Screenshot with our overlay and button hidden, so OCR never reads translated text. */
+    private suspend fun captureClean(): Bitmap? {
+        val ov = overlay
+        val hide = ov?.hasContent == true || button != null
+        if (!hide) return screenshot()
+        ov?.visibility = View.INVISIBLE
+        button?.visibility = View.INVISIBLE
+        return try {
+            delay(60)
+            screenshot()
+        } finally {
+            ov?.visibility = View.VISIBLE
+            button?.visibility = View.VISIBLE
+        }
+    }
+
+    private suspend fun cycle(manual: Boolean, shot: Bitmap?) {
         val p = pipeline ?: return
         if (!active()) return
         val startGen = gen
         val t0 = System.currentTimeMillis()
         try {
-            // Hide our overlay so OCR never reads translated text.
-            overlay?.visibility = View.INVISIBLE
-            delay(100)
-            val clean = try { screenshot() } finally { overlay?.visibility = View.VISIBLE }
+            val clean = shot ?: captureClean()
             if (clean == null) {
                 if (manual) toast("Couldn't capture the screen")
                 return
             }
-            val d = resources.displayMetrics.density
+            val sx = screenW.toFloat() / clean.width
+            val sy = screenH.toFloat() / clean.height
             val top = resources.getIdentifier("status_bar_height", "dimen", "android")
                 .let { if (it > 0) resources.getDimensionPixelSize(it) else 0 }
             val bottom = resources.getIdentifier("navigation_bar_height", "dimen", "android")
                 .let { if (it > 0) resources.getDimensionPixelSize(it) else 0 }
-            val blocks = p.process(clean, top, bottom, (20 * d).toInt())
+            var firstMs = -1L
+            val blocks = p.process(clean, top, bottom, (20 * resources.displayMetrics.density).toInt()) { boxes ->
+                // Bars first: they appear as soon as text is found, the words follow.
+                if (gen == startGen && active()) {
+                    overlay?.setBlocks(boxes, sx, sy, Prefs.style(this))
+                    firstMs = System.currentTimeMillis() - t0
+                }
+            }
             if (!active()) return // screen went off while we were working: draw nothing
-            overlay?.setBlocks(
-                blocks, screenW.toFloat() / clean.width, screenH.toFloat() / clean.height, Prefs.style(this)
-            )
-            AppLog.i("scan", "blocks=${blocks.size} ms=${System.currentTimeMillis() - t0}${if (manual) " manual" else ""}")
-            if (manual && blocks.isEmpty()) toast("Nothing in your active packs found")
-            // Remember how the screen looks *with* the overlay, to detect later changes.
-            delay(250)
-            if (gen != startGen) {
-                // Something cleared the overlay while we worked: scan again instead of remembering a stale picture.
+            if (gen != startGen) { // something cleared the overlay meanwhile: scan again
                 lastSig = null
                 dirty = true
                 return
             }
-            screenshot()?.let { if (gen == startGen) lastSig = Sig.of(it) }
+            overlay?.setBlocks(blocks, sx, sy, Prefs.style(this))
+            AppLog.i("scan", "blocks=${blocks.size} bars=${firstMs}ms total=${System.currentTimeMillis() - t0}ms mode=$mode${if (manual) " manual" else ""}")
+            if (manual && blocks.isEmpty()) toast("Nothing in your active packs found")
+            // Remember how the clean screen looked (and where our bars sit) to detect later changes.
+            lastSig = Sig.of(clean)
+            lastMask = Sig.maskOf(blocks, clean.width, clean.height)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
             AppLog.err("scan", e)
             toast("Translation failed: ${e.message}")
         }
+    }
+
+    // ---------------------------------------------------------------- floating button (per-screenshot mode)
+
+    private fun showButton() {
+        if (button != null) return
+        val d = resources.displayMetrics.density
+        val size = (52 * d).toInt()
+        val lp = WindowManager.LayoutParams(
+            size, size, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = prefs.getInt(Prefs.BTN_X, screenW - size - (16 * d).toInt())
+            y = prefs.getInt(Prefs.BTN_Y, screenH / 2)
+        }
+        val v = TextView(this).apply {
+            text = "文"
+            textSize = 20f
+            gravity = Gravity.CENTER
+            setTextColor(0xFFFFFFFF.toInt())
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xE64F8CFF.toInt()) }
+            contentDescription = "Translate this screen"
+        }
+        v.setOnTouchListener(object : View.OnTouchListener {
+            var sx = 0f; var sy = 0f; var ox = 0; var oy = 0; var moved = false
+            override fun onTouch(view: View, e: MotionEvent): Boolean {
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> { sx = e.rawX; sy = e.rawY; ox = lp.x; oy = lp.y; moved = false }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dx = e.rawX - sx; val dy = e.rawY - sy
+                        if (abs(dx) > 8 * d || abs(dy) > 8 * d) moved = true
+                        if (moved) {
+                            lp.x = (ox + dx).toInt().coerceIn(0, screenW - size)
+                            lp.y = (oy + dy).toInt().coerceIn(0, screenH - size)
+                            runCatching { wm.updateViewLayout(view, lp) }
+                        }
+                    }
+                    MotionEvent.ACTION_UP ->
+                        if (moved) prefs.edit().putInt(Prefs.BTN_X, lp.x).putInt(Prefs.BTN_Y, lp.y).apply()
+                        else scope.launch { translateNow() }
+                }
+                return true
+            }
+        })
+        button = v
+        runCatching { wm.addView(v, lp) }
+    }
+
+    private fun removeButton() {
+        runCatching { button?.let { wm.removeView(it) } }
+        button = null
     }
 
     // ---------------------------------------------------------------- overlay window
@@ -417,10 +519,12 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
             when (i.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     liveJob?.cancel()
+                    repeatJob?.cancel()
+                    removeButton()
                     dirty = false
                     clearOverlay()
                 }
-                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> if (active()) onChange()
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> if (active()) applyMode()
             }
         }
     }
@@ -461,14 +565,14 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
         val b = NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_view)
             .setContentTitle("Translating: ${packNames()}")
-            .setContentText((if (live) "Live" else "On demand") + " · swipe away to stop")
+            .setContentText(listOf("On touch", "Repeating", "Per screenshot")[mode.coerceIn(0, 2)] + " · swipe away to stop")
             .setOngoing(false)               // swipe it away to stop translating
             .setOnlyAlertOnce(true)
             .setContentIntent(open)
             .setDeleteIntent(broadcast(A_DISMISS))
             .addAction(0, "Look: $lookName ▸", broadcast(A_LOOK))
             .addAction(0, "Pack: $packName ▸", broadcast(A_PACK))
-        if (!live) b.addAction(0, "Translate", broadcast(A_TRANSLATE))
+        if (mode == 2) b.addAction(0, "Translate", broadcast(A_TRANSLATE))
         getSystemService(NotificationManager::class.java).notify(1, b.build())
     }
 
@@ -514,9 +618,28 @@ private object Sig {
         }
     }
 
-    fun diff(a: ByteArray, b: ByteArray): Float {
+    /** Mean difference, ignoring grid cells under our own bars ([mask] true = skip). */
+    fun diff(a: ByteArray, b: ByteArray, mask: BooleanArray?): Float {
         var sum = 0L
-        for (i in a.indices) sum += abs((a[i].toInt() and 255) - (b[i].toInt() and 255))
-        return sum.toFloat() / a.size
+        var n = 0
+        for (i in a.indices) {
+            if (mask != null && mask[i]) continue
+            sum += abs((a[i].toInt() and 255) - (b[i].toInt() and 255))
+            n++
+        }
+        return if (n == 0) 0f else sum.toFloat() / n
+    }
+
+    /** Grid cells that any translated block touches. */
+    fun maskOf(blocks: List<TBlock>, bw: Int, bh: Int): BooleanArray {
+        val m = BooleanArray(W * H)
+        for (b in blocks) {
+            val x0 = (b.rect.left * W / bw).coerceIn(0, W - 1)
+            val x1 = (b.rect.right * W / bw).coerceIn(0, W - 1)
+            val y0 = (b.rect.top * H / bh).coerceIn(0, H - 1)
+            val y1 = (b.rect.bottom * H / bh).coerceIn(0, H - 1)
+            for (y in y0..y1) for (x in x0..x1) m[y * W + x] = true
+        }
+        return m
     }
 }

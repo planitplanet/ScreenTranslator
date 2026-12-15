@@ -20,6 +20,9 @@ import com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions
 import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
 import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.tasks.await
 import kotlin.math.min
 
@@ -89,28 +92,43 @@ class TranslationPipeline(
 
     private class Cand(val rect: Rect, val text: String, val src: String)
 
-    suspend fun process(bmp: Bitmap, topInset: Int = 0, bottomInset: Int = 0, minWidth: Int = 0): List<TBlock> {
+    // Small LRU caches: the same text on screen again costs nothing.
+    private val langCache = object : LinkedHashMap<String, String>(128, 0.75f, true) {
+        override fun removeEldestEntry(e: MutableMap.MutableEntry<String, String>?) = size > 400
+    }
+    private val transCache = object : LinkedHashMap<String, String>(128, 0.75f, true) {
+        override fun removeEldestEntry(e: MutableMap.MutableEntry<String, String>?) = size > 400
+    }
+
+    /**
+     * Reads the screen and translates it. [onBoxes] fires as soon as the text to translate is found,
+     * with empty-text blocks, so the cover bars can appear at once; the returned list has the translations.
+     */
+    suspend fun process(
+        bmp: Bitmap, topInset: Int = 0, bottomInset: Int = 0, minWidth: Int = 0,
+        onBoxes: (List<TBlock>) -> Unit = {},
+    ): List<TBlock> = coroutineScope {
         val input = InputImage.fromBitmap(bmp, 0)
         if (active.isEmpty()) {
             if (!warnedNoScripts) {
                 warnedNoScripts = true
                 onStatus("No active language pack. Pick one in Language packs.")
             }
-            return emptyList()
+            return@coroutineScope emptyList()
         }
         if (recognizers.isEmpty()) {
             if (!warnedNoScripts) {
                 warnedNoScripts = true
                 onStatus("No text packs installed. Open the app → Language packs.")
             }
-            return emptyList()
+            return@coroutineScope emptyList()
         }
 
-        // 1. OCR with every script recogniser.
+        // 1. OCR with every script recogniser, side by side.
+        val reads = recognizers.map { rec -> async { try { rec.process(input).await() } catch (e: Exception) { null } } }.awaitAll()
         val found = ArrayList<Pair<Rect, String>>()
-        for (rec in recognizers) {
-            val result = try { rec.process(input).await() } catch (e: Exception) { continue }
-            for (b in result.textBlocks) {
+        for (result in reads) {
+            for (b in result?.textBlocks ?: continue) {
                 val r = b.boundingBox ?: continue
                 val s = b.text.replace('\n', ' ').trim()
                 if (s.length < 2 || r.height() < 10) continue
@@ -121,35 +139,39 @@ class TranslationPipeline(
             }
         }
 
-        // 2. Detect each block's language; drop garbage, text already in the target language.
-        val cands = ArrayList<Cand>()
-        for ((r, s) in found) {
-            val code = try { langId.identifyLanguage(s).await() } catch (e: Exception) { "und" }
-            if (code == "und") continue
-            val src = TranslateLanguage.fromLanguageTag(code) ?: continue
-            if (src == target || src !in active) continue // only the active packs
-            cands += Cand(r, s, src)
+        // 2. Detect each block's language (cached, in parallel); drop garbage and text not in an active pack.
+        val cands = found.map { (r, s) -> async { Triple(r, s, detect(s)) } }.awaitAll().mapNotNull { (r, s, code) ->
+            if (code == "und") return@mapNotNull null
+            val src = TranslateLanguage.fromLanguageTag(code) ?: return@mapNotNull null
+            if (src == target || src !in active) null else Cand(r, s, src)
         }
 
         // 3. Several recognisers can read the same region: keep the longest reading.
         val kept = ArrayList<Cand>()
         for (c in cands.sortedByDescending { it.text.length }) {
-            if (kept.none { overlaps(it.rect, c.rect) }) kept += c
+            if (kept.size < 60 && kept.none { overlaps(it.rect, c.rect) }) kept += c
         }
 
-        // 4. Translate.
-        val out = ArrayList<TBlock>()
-        for (c in kept.take(80)) {
-            val t = translate(c.src, c.text) ?: continue
+        // 4. Cover bars straight away, translations as they finish.
+        val boxes = kept.map { c ->
             val bg = sampleBackground(bmp, c.rect)
             val lum = (0.299 * Color.red(bg) + 0.587 * Color.green(bg) + 0.114 * Color.blue(bg)) / 255
-            out += TBlock(c.rect, t, bg, if (lum > 0.5) Color.BLACK else Color.WHITE)
+            TBlock(c.rect, "", bg, if (lum > 0.5) Color.BLACK else Color.WHITE)
         }
-        return out
+        if (boxes.isNotEmpty()) onBoxes(boxes)
+        val texts = kept.map { c -> async { translate(c.src, c.text) } }.awaitAll()
+        boxes.indices.mapNotNull { i -> texts[i]?.let { boxes[i].copy(text = it) } }
+    }
+
+    private suspend fun detect(s: String): String = langCache[s] ?: run {
+        val code = try { langId.identifyLanguage(s).await() } catch (e: Exception) { "und" }
+        langCache[s] = code
+        code
     }
 
     private suspend fun translate(src: String, text: String): String? {
         val key = "$src>$target"
+        transCache["$key|$text"]?.let { return it }
         val tr = translators.getOrPut(key) {
             Translation.getClient(
                 TranslatorOptions.Builder().setSourceLanguage(src).setTargetLanguage(target).build()
@@ -161,7 +183,7 @@ class TranslationPipeline(
                 tr.downloadModelIfNeeded(DownloadConditions.Builder().build()).await()
                 ready += key
             }
-            tr.translate(text).await()
+            tr.translate(text).await().also { transCache["$key|$text"] = it }
         } catch (e: Exception) {
             onStatus("Model $src → $target isn't available. Connect once to download it.")
             null

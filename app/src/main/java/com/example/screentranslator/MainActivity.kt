@@ -319,8 +319,27 @@ class MainActivity : ComponentActivity() {
         c1.addView(into)
         c1.addView(body("The language on screen is detected automatically.", 11f, true))
 
-        c1.addView(switchRow("Live translation", Prefs.LIVE, true))
-        c1.addView(body("Off: translate only when you tap Translate in the notification.", 11f, true))
+        val hints = listOf(
+            "Scans after each touch. Lightest on battery.",
+            "Keeps checking about twice a second while the screen changes.",
+            "Nothing runs until you tap the small button (drag it anywhere) or Translate in the notification."
+        )
+        val trigHint = body(hints[Prefs.mode(p)], 11f, true)
+        val trigRow = row()
+        trigRow.addView(body("Trigger", 13f, true).apply { layoutParams = LinearLayout.LayoutParams(dp(100), -2) })
+        trigRow.addView(field(Spinner(this).apply {
+            adapter = adapt(listOf("On touch", "Repeating", "Per screenshot"))
+            setSelection(Prefs.mode(p))
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(a: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                    trigHint.text = hints[pos]
+                    if (Prefs.mode(p) != pos) p.edit().putInt(Prefs.MODE, pos).apply()
+                }
+                override fun onNothingSelected(a: AdapterView<*>?) {}
+            }
+        }), LinearLayout.LayoutParams(0, dp(36), 1f))
+        c1.addView(trigRow)
+        c1.addView(trigHint)
 
         val packRow = row()
         packRow.addView(body("Select pack", 13f, true).apply { layoutParams = LinearLayout.LayoutParams(dp(100), -2) })
