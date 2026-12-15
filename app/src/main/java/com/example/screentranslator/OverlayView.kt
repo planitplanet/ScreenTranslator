@@ -14,7 +14,7 @@ import kotlin.math.min
 /** Full-screen, touch-transparent view that paints translated text over the original text. */
 class OverlayView(ctx: Context) : View(ctx) {
 
-    private class Item(val rect: RectF, val layout: StaticLayout, val cover: Int, val highlight: Int?)
+    private class Item(val orig: RectF, val rect: RectF, val layout: StaticLayout, val cover: Int, val highlight: Int?)
 
     private var blocks: List<TBlock> = emptyList()
     private var sx = 1f
@@ -61,8 +61,10 @@ class OverlayView(ctx: Context) : View(ctx) {
         items = blocks.map { b ->
             val r = RectF(b.rect.left * sx, b.rect.top * sy, b.rect.right * sx, b.rect.bottom * sy)
             r.inset(-2f * d, -1f * d)
-            val (layout, rect) = place(b.text, r, style.textColor)
-            Item(rect, layout, b.bg, style.highlight)
+            // Tall narrow box = vertical writing. In standard layout the translation goes horizontal, as whole words.
+            val vertical = style.standard && b.text.isNotEmpty() && r.height() > 1.6f * r.width()
+            val (layout, rect) = if (vertical) placeWide(b.text, r, style.textColor) else place(b.text, r, style.textColor)
+            Item(RectF(r), rect, layout, b.bg, style.highlight)
         }
         invalidate()
     }
@@ -94,8 +96,35 @@ class OverlayView(ctx: Context) : View(ctx) {
         return layout to RectF(r.left, r.centerY() - h / 2, r.right, r.centerY() + h / 2)
     }
 
+    /** Horizontal layout for a tall narrow (vertical-writing) box, centred on it and kept on screen. */
+    private fun placeWide(text: String, r: RectF, fg: Int): Pair<StaticLayout, RectF> {
+        val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = fg; typeface = this@OverlayView.style.typeface }
+        val sw = resources.displayMetrics.widthPixels.toFloat()
+        val sh = resources.displayMetrics.heightPixels.toFloat()
+        val w = max(1, (min(sw * 0.7f, max(r.width() * 5f, 160 * d)) - 4 * d).toInt())
+        val floor = min(9 * d, style.maxSizePx)
+        val allowed = max(r.height() * 1.2f, 40 * d)
+        var size = min(style.maxSizePx, 18 * d)
+        var layout: StaticLayout
+        while (true) {
+            tp.textSize = size
+            layout = build(text, tp, w, Int.MAX_VALUE)
+            if (layout.height <= allowed || size <= floor) break
+            size = max(floor, size - d)
+        }
+        val bw = layout.width + 4 * d
+        val bh = layout.height + 2 * d
+        val left = (r.centerX() - bw / 2).coerceIn(0f, max(0f, sw - bw))
+        val top = (r.centerY() - bh / 2).coerceIn(0f, max(0f, sh - bh))
+        return layout to RectF(left, top, left + bw, top + bh)
+    }
+
     private fun build(text: String, tp: TextPaint, w: Int, maxLines: Int): StaticLayout =
         StaticLayout.Builder.obtain(text, 0, text.length, tp, w)
+            .setTextDirection(
+                if (!style.standard) android.text.TextDirectionHeuristics.FIRSTSTRONG_LTR
+                else if (style.rtl) android.text.TextDirectionHeuristics.RTL else android.text.TextDirectionHeuristics.LTR
+            )
             .setMaxLines(maxLines)
             .setEllipsize(TextUtils.TruncateAt.END)
             .build()
@@ -105,7 +134,8 @@ class OverlayView(ctx: Context) : View(ctx) {
         for (item in items) {
             // Cover the original text with its own background, then lay the highlight on top.
             bgPaint.color = item.cover
-            canvas.drawRoundRect(item.rect, 4 * d, 4 * d, bgPaint)
+            canvas.drawRoundRect(item.orig, 4 * d, 4 * d, bgPaint)
+            if (item.rect != item.orig) canvas.drawRoundRect(item.rect, 4 * d, 4 * d, bgPaint)
             item.highlight?.let {
                 bgPaint.color = it
                 canvas.drawRoundRect(item.rect, 4 * d, 4 * d, bgPaint)

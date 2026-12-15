@@ -410,6 +410,9 @@ class MainActivity : ComponentActivity() {
         textRow.addView(toggle("I", Prefs.ITALIC, Typeface.ITALIC))
         c2.addView(textRow)
 
+        c2.addView(switchRow("Standard text layout", Prefs.FORCE_STD, true))
+        c2.addView(body("Lays the translation out in the normal reading direction of the language you translate into, as whole words, even when the original is vertical.", 11f, true))
+
         // colours side by side
         val colourRow = row()
         textColorBtn = small("") {
