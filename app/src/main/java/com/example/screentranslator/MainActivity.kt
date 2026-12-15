@@ -1,7 +1,11 @@
 package com.example.screentranslator
 
 import android.Manifest
-import android.app.AlertDialog
+import android.app.Dialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.graphics.drawable.ColorDrawable
+import android.view.Window
 import android.content.ComponentName
 import android.content.Intent
 import android.content.SharedPreferences
@@ -139,6 +143,38 @@ class MainActivity : ComponentActivity() {
             }
     }
 
+    /** App-styled pop-up: dark rounded card, blue main button. */
+    private fun cardDialog(
+        title: String, message: String?, content: View?, positive: String?, onPositive: () -> Unit = {},
+        negative: String? = "Not now", onNegative: () -> Unit = {}
+    ): Dialog {
+        val dlg = Dialog(this)
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(if (isDark) 0xFF2B3039.toInt() else 0xFFFFFFFF.toInt(), null, 20)
+            setPadding(dp(20), dp(18), dp(20), dp(14))
+        }
+        card.addView(body(title, 17f).apply { setTypeface(typeface, Typeface.BOLD); setPadding(0, 0, 0, dp(8)) })
+        if (message != null) card.addView(body(message, 13f, true).apply { setLineSpacing(0f, 1.15f) })
+        if (content != null) card.addView(content)
+        val btns = row().apply { gravity = Gravity.END; setPadding(0, dp(14), 0, 0) }
+        if (negative != null) btns.addView(small(negative) { dlg.dismiss(); onNegative() }.apply { background = null })
+        if (positive != null) btns.addView(small(positive) { dlg.dismiss(); onPositive() }.apply {
+            background = rounded(0xFF4F8CFF.toInt(), 0xFF4F8CFF.toInt())
+            setTextColor(0xFFFFFFFF.toInt())
+            (layoutParams as LinearLayout.LayoutParams).marginStart = dp(8)
+        })
+        card.addView(btns)
+        dlg.setContentView(card)
+        dlg.window?.apply {
+            setBackgroundDrawable(ColorDrawable(0))
+            setLayout((resources.displayMetrics.widthPixels * 0.9).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        dlg.setOnCancelListener { onNegative() }
+        return dlg
+    }
+
     private fun heading(t: String) = TextView(this).apply {
         text = t
         textSize = 12f
@@ -252,6 +288,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         Ui.apply(this)
         super.onCreate(savedInstanceState)
+        AppLog.init(this)
         p.edit().putBoolean(Prefs.ENABLED, true).apply() // opening the app turns translation on
 
         val col = LinearLayout(this).apply {
@@ -299,13 +336,12 @@ class MainActivity : ComponentActivity() {
         c2.addView(heading("LOOK"))
         preview = TextView(this).apply {
             gravity = Gravity.CENTER
-            setPadding(dp(8), dp(6), dp(8), dp(6))
+            setPadding(dp(12), dp(18), dp(12), dp(18))
         }
+        // A full-width banner: the highlight colour fills the whole strip.
         c2.addView(LinearLayout(this).apply {
-            gravity = Gravity.CENTER
-            setBackgroundColor(0xFFF1F1F1.toInt()) // stands in for the page being translated
-            setPadding(dp(12), dp(14), dp(12), dp(14))
-            addView(preview)
+            setBackgroundColor(0xFFF1F1F1.toInt()) // stands in for the page when highlight is off
+            addView(preview, LinearLayout.LayoutParams(-1, -2))
         }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
 
         // presets
@@ -404,6 +440,11 @@ class MainActivity : ComponentActivity() {
         verRow.addView(updateStatus, LinearLayout.LayoutParams(0, -2, 1f))
         verRow.addView(small("Check for updates") { checkUpdates() })
         c3.addView(verRow)
+        val fbRow = row()
+        fbRow.addView(small("Send feedback") { askFeedback() })
+        fbRow.addView(small("Clear log") { AppLog.clear(this); Toast.makeText(this, "Log cleared", Toast.LENGTH_SHORT).show() }
+            .apply { (layoutParams as LinearLayout.LayoutParams).marginStart = dp(6) })
+        c3.addView(fbRow)
 
         setContentView(ScrollView(this).apply {
             setBackgroundColor(Ui.bg(this@MainActivity))
@@ -430,17 +471,15 @@ class MainActivity : ComponentActivity() {
     // ---- first-open pop-ups: Accessibility, then notifications
 
     private fun askAccessibility() {
+        // Switched on in Settings, or already running: it works, so don't ask.
         if (isServiceEnabled()) { askNotifications(); return }
-        AlertDialog.Builder(this)
-            .setTitle("Turn on Accessibility")
-            .setMessage("Screen Translator reads the screen through Android Accessibility. Open Settings, pick Screen Translator, and switch it on. Nothing is recorded or sent anywhere.")
-            .setPositiveButton("Open settings") { _, _ ->
-                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                needNotifAfter = true
-            }
-            .setNegativeButton("Not now") { _, _ -> askNotifications() }
-            .setOnCancelListener { askNotifications() }
-            .show()
+        cardDialog(
+            "Turn on Accessibility",
+            "Screen Translator reads the screen through Android Accessibility. Open Settings, pick Screen Translator, and switch it on. Nothing is recorded or sent anywhere.",
+            null, "Open settings",
+            { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); needNotifAfter = true },
+            "Not now", { askNotifications() }
+        ).show()
     }
 
     private var needNotifAfter = false
@@ -448,16 +487,16 @@ class MainActivity : ComponentActivity() {
     private fun askNotifications() {
         needNotifAfter = false
         if (notificationsAllowed()) return
-        AlertDialog.Builder(this)
-            .setTitle("Allow notifications")
-            .setMessage("The notification is your remote: it holds the Look and Pack buttons, and swiping it away turns translation off.")
-            .setPositiveButton("Allow") { _, _ -> notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS) }
-            .setNegativeButton("Not now", null)
-            .show()
+        cardDialog(
+            "Allow notifications",
+            "The notification is your remote: it holds the Look and Pack buttons, and swiping it away turns translation off.",
+            null, "Allow", { notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS) }, "Not now"
+        ).show()
     }
 
     /** True if our accessibility service is on. Checks both Android's service list and the raw setting. */
     private fun isServiceEnabled(): Boolean {
+        if (TranslatorService.running) return true
         val am = getSystemService(android.view.accessibility.AccessibilityManager::class.java)
         val viaManager = am?.getEnabledAccessibilityServiceList(android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
             ?.any { it.resolveInfo?.serviceInfo?.packageName == packageName } == true
@@ -532,19 +571,15 @@ class MainActivity : ComponentActivity() {
     // ---- presets
 
     private fun askPresetName() {
-        val input = EditText(this).apply { hint = "Preset name" }
-        AlertDialog.Builder(this)
-            .setTitle("Save current look")
-            .setView(input)
-            .setPositiveButton("Save") { _, _ ->
-                val name = input.text.toString().trim()
-                if (name.isNotEmpty()) {
-                    Prefs.savePreset(this, name)
-                    recreate()
-                }
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+        val input = EditText(this).apply {
+            hint = "Preset name"
+            setTextColor(Ui.fg(this@MainActivity)); setHintTextColor(Ui.muted(this@MainActivity))
+            background = fieldBg(); setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+        cardDialog("Save current look", null, input, "Save", {
+            val name = input.text.toString().trim()
+            if (name.isNotEmpty()) { Prefs.savePreset(this, name); recreate() }
+        }, "Cancel").show()
     }
 
     private fun askDeletePreset() {
@@ -553,12 +588,50 @@ class MainActivity : ComponentActivity() {
             Toast.makeText(this, "No presets saved yet.", Toast.LENGTH_SHORT).show()
             return
         }
-        val names = presets.map { it.getString("name") }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("Delete which preset?")
-            .setItems(names) { _, i -> Prefs.deletePreset(this, names[i]); recreate() }
-            .setNegativeButton("Cancel", null)
-            .show()
+        var dlg: Dialog? = null
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        presets.map { it.getString("name") }.forEach { n ->
+            list.addView(small(n) { dlg?.dismiss(); Prefs.deletePreset(this, n); recreate() }
+                .apply { layoutParams = LinearLayout.LayoutParams(-1, dp(36)).apply { topMargin = dp(4) } })
+        }
+        dlg = cardDialog("Delete which preset?", null, list, null, {}, "Cancel")
+        dlg.show()
+    }
+
+    // ---- feedback: opens a pre-filled GitHub issue (you review it and press Submit yourself)
+
+    private fun askFeedback() {
+        val input = EditText(this).apply {
+            hint = "What went wrong? (optional)"
+            minLines = 3; gravity = Gravity.TOP
+            setTextColor(Ui.fg(this@MainActivity)); setHintTextColor(Ui.muted(this@MainActivity))
+            background = fieldBg(); setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(input)
+            addView(body("Sends the app log (what the app did, never your screen's text), your phone model and Android version. You see it on GitHub and press Submit yourself.", 11f, true)
+                .apply { setPadding(0, dp(8), 0, 0) })
+        }
+        cardDialog("Send feedback", null, box, "Open GitHub", { sendFeedback(input.text.toString().trim()) }, "Cancel").show()
+    }
+
+    private fun sendFeedback(text: String) {
+        val repo = BuildConfig.UPDATE_REPO.ifEmpty { "planitplanet/ScreenTranslator" }
+        val log = AppLog.read(this)
+        val head = (if (text.isNotEmpty()) text + "\n\n" else "") +
+            "Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}), ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}\n\n"
+        fun report(l: String) = head + "<details><summary>Log</summary>\n\n```\n" + l + "\n```\n</details>"
+        // The full report goes on the clipboard in case the link has to be shortened.
+        (getSystemService(ClipboardManager::class.java)).setPrimaryClip(ClipData.newPlainText("Screen Translator log", report(log)))
+        fun url(l: String) = "https://github.com/$repo/issues/new?title=" +
+            java.net.URLEncoder.encode("Feedback: " + (text.take(50).ifEmpty { "app log" }), "UTF-8") +
+            "&body=" + java.net.URLEncoder.encode(report(l), "UTF-8")
+        var tail = 3500
+        var link = url(log.takeLast(tail))
+        while (link.length > 7500 && tail > 300) { tail /= 2; link = url(log.takeLast(tail)) }
+        Toast.makeText(this, "Full log copied. If the issue looks cut short, paste it in.", Toast.LENGTH_LONG).show()
+        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
     }
 
     // ---- updates

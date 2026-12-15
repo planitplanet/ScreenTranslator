@@ -53,7 +53,8 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
 
     companion object {
         private const val CHANGE_THRESHOLD = 3f
-        private const val SETTLE_MS = 600L
+        private const val SETTLE_MS = 250L
+        @Volatile var running = false
         private const val CHANNEL = "controls_low"
         private const val A_TRANSLATE = "com.example.screentranslator.TRANSLATE"
         private const val A_LOOK = "com.example.screentranslator.NEXT_LOOK"
@@ -78,11 +79,16 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
     private var dirty = false
     private var liveJob: Job? = null
     private var lastSig: ByteArray? = null
+    private var gen = 0          // bumped whenever the overlay is cleared
+    private var retries = 0
 
     // ---------------------------------------------------------------- lifecycle
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        running = true
+        AppLog.init(this)
+        AppLog.i("service", "connected")
         wm = getSystemService(WindowManager::class.java)
         prefs = Prefs.sp(this)
         pipeline = TranslationPipeline(prefs.getString(Prefs.TARGET, "en") ?: "en") { toast(it) }
@@ -109,11 +115,19 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (!enabled || event == null || event.packageName == packageName) return
         if (!active()) return
+        // A finger lifted: the page has probably settled, so check it (cheap if nothing changed).
+        if (event.eventType == AccessibilityEvent.TYPE_TOUCH_INTERACTION_END) {
+            onChange()
+            return
+        }
         // The page changed under the old translations: drop them now instead of leaving them floating.
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
             event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED
         ) {
-            if (overlay?.hasContent == true) clearOverlay()
+            if (overlay?.hasContent == true) {
+                AppLog.i("overlay", "cleared by event ${AccessibilityEvent.eventTypeToString(event.eventType)} from ${event.packageName}")
+                clearOverlay()
+            }
         }
         onChange()
     }
@@ -167,6 +181,8 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
 
     override fun onDestroy() {
         if (::prefs.isInitialized) prefs.unregisterOnSharedPreferenceChangeListener(this)
+        running = false
+        AppLog.i("service", "destroyed")
         scope.cancel()
         runCatching { overlay?.let { wm.removeView(it) } }
         runCatching { unregisterReceiver(receiver) }
@@ -185,6 +201,7 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
             !getSystemService(KeyguardManager::class.java).isKeyguardLocked
 
     private fun clearOverlay() {
+        gen++
         overlay?.clear()
         lastSig = null
     }
@@ -263,7 +280,11 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
 
     private suspend fun tick() = mutex.withLock {
         if (!active()) return@withLock
-        val raw = screenshot() ?: return@withLock
+        val raw = screenshot() ?: run {
+            if (retries++ < 2) { AppLog.i("scan", "screenshot failed, retrying"); dirty = true }
+            return@withLock
+        }
+        retries = 0
         val sig = Sig.of(raw)
         val last = lastSig
         if (last != null && Sig.diff(sig, last) < CHANGE_THRESHOLD) return@withLock
@@ -275,10 +296,12 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
     private suspend fun cycle(manual: Boolean) {
         val p = pipeline ?: return
         if (!active()) return
+        val startGen = gen
+        val t0 = System.currentTimeMillis()
         try {
             // Hide our overlay so OCR never reads translated text.
             overlay?.visibility = View.INVISIBLE
-            delay(150)
+            delay(100)
             val clean = try { screenshot() } finally { overlay?.visibility = View.VISIBLE }
             if (clean == null) {
                 if (manual) toast("Couldn't capture the screen")
@@ -294,13 +317,21 @@ class TranslatorService : AccessibilityService(), SharedPreferences.OnSharedPref
             overlay?.setBlocks(
                 blocks, screenW.toFloat() / clean.width, screenH.toFloat() / clean.height, Prefs.style(this)
             )
+            AppLog.i("scan", "blocks=${blocks.size} ms=${System.currentTimeMillis() - t0}${if (manual) " manual" else ""}")
             if (manual && blocks.isEmpty()) toast("Nothing in your active packs found")
             // Remember how the screen looks *with* the overlay, to detect later changes.
-            delay(400)
-            screenshot()?.let { lastSig = Sig.of(it) }
+            delay(250)
+            if (gen != startGen) {
+                // Something cleared the overlay while we worked: scan again instead of remembering a stale picture.
+                lastSig = null
+                dirty = true
+                return
+            }
+            screenshot()?.let { if (gen == startGen) lastSig = Sig.of(it) }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
+            AppLog.err("scan", e)
             toast("Translation failed: ${e.message}")
         }
     }
